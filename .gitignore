@@ -490,3 +490,5 @@ web/build/
 # Secrets — never commit
 **/secrets.json
 .dev.vars
+
+Claude.md
