@@ -1,5 +1,3 @@
 <Solution>
-  <Folder Name="/api/">
-    <Project Path="api/ServiceMarketplace.Api/ServiceMarketplace.Api.csproj" />
-  </Folder>
+  <Project Path="ServiceMarketplace.Api/ServiceMarketplace.Api.csproj" />
 </Solution>

@@ -247,6 +247,16 @@ P1 hard-deleted for privacy. A money marketplace can't — bookings, payments, r
 5. **Financial-retention deletes** (above) — the considered divergence from P1.
 6. **Commission is derived and centralized, snapshotted only at charge time.** Effective rate = `f(ProviderSubscription.Tier, PlatformSettings)` resolved when the charge is created, snapshotted onto `Payment` so the historical fee survives a later tier change. One function owns "what's this provider's cut right now."
 
+### Chunk 2 as-built refinements (data foundation)
+
+Implemented in Chunk 2; these refine the entity sketches above without changing intent:
+- **PKs** are app-generated `Guid.CreateVersion7()` (time-ordered, index-local); **enums are stored as strings** via a global model convention; **every FK is `Restrict`** (no cascade) to protect financial/audit rows; decimals are `(18,2)`; `UpdatedAt` is auto-stamped on save via an `IUpdatable` marker.
+- **Identity** uses `IdentityUserContext<ApplicationUser, Guid>` — no `AspNetRoles*` tables (roles come from domain state, decision 1) — and the four Identity tables are renamed to snake_case (`users`, `user_claims`, `user_logins`, `user_tokens`).
+- **No JSONB in v1.** `MembershipPlan` applicability became a queryable `AppliesToScope` enum + a native Postgres `uuid[]` `AppliesToServiceIds` + a nullable `AppliesToCategory`, not one JSON blob. `MembershipPlan` also gained `Currency` and `CreatedAt`.
+- **`Payment`** amounts are `long` (Stripe minor units, matching Stripe.NET); `StripeSetupIntentId` was added for the §5.5 deferred-charge branch; all Stripe-id fields are nullable (populated by their later flow/webhook).
+- **`PlatformSettings`** ships placeholder defaults (commission 15% / 10%, Pro $29/mo, 24h cancel window, 120-min lead, 60-day horizon), admin-editable.
+- The **§6.3 exclusion constraint** ships as raw SQL in the `InitialCreate` migration (`CREATE EXTENSION btree_gist` + `EXCLUDE USING gist (provider_id WITH =, tstzrange(start_utc, end_utc) WITH &&) WHERE status IN ('PendingApproval','Confirmed')`), verified to reject overlapping active bookings with `23P01`.
+
 ---
 
 ## 5. Stripe Connect architecture
