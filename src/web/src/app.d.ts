@@ -4,7 +4,10 @@ declare global {
 	namespace App {
 		// interface Error {}
 		interface Locals {
-			session: string | null;
+			/** Identity decoded from the session's access token, or null when signed out. */
+			user: import('$lib/server/session').SessionUser | null;
+			/** The current access token to forward to the API server-side, or null. */
+			accessToken: string | null;
 		}
 		// interface PageData {}
 		// interface PageState {}

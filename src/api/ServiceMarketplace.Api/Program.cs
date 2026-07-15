@@ -1,5 +1,14 @@
+using System.Text;
+using System.Threading.RateLimiting;
+using FluentValidation;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
+using Resend;
+using ServiceMarketplace.Api.Identity;
+using ServiceMarketplace.Api.Infrastructure.Auth;
+using ServiceMarketplace.Api.Infrastructure.Email;
 using ServiceMarketplace.Api.Infrastructure.Persistence;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -35,6 +44,95 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
     options.KnownProxies.Clear();
 });
 
+// ── Auth (Chunk 3) ───────────────────────────────────────────────────────────
+// Typed config. Secrets (Jwt:SigningKey, Resend:ApiKey) come from user-secrets / env vars.
+builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection(JwtOptions.SectionName));
+builder.Services.Configure<AuthOptions>(builder.Configuration.GetSection(AuthOptions.SectionName));
+
+var jwt = builder.Configuration.GetSection(JwtOptions.SectionName).Get<JwtOptions>() ?? new();
+// Fail fast, not cryptically: an auth-bearing API with no (or a too-short) HS256 key is
+// misconfigured. HS256 requires a >=256-bit (32-byte) key.
+if (Encoding.UTF8.GetByteCount(jwt.SigningKey) < 32)
+{
+    throw new InvalidOperationException(
+        "Jwt:SigningKey is missing or shorter than 32 bytes. Set it via user-secrets " +
+        "(dotnet user-secrets set \"Jwt:SigningKey\" \"<>=32-byte value>\") or an env var.");
+}
+var signingKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwt.SigningKey));
+
+// Identity backs the user store + magic-link token issuance; no roles table (decision 1),
+// no password flows — magic link only. UserManager<ApplicationUser> is what services resolve.
+builder.Services.AddIdentityCore<ApplicationUser>(options =>
+{
+    options.User.RequireUniqueEmail = true;
+}).AddEntityFrameworkStores<AppDbContext>();
+
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        // Keep claim names verbatim (sub/email/role) — no legacy SOAP-URI remapping.
+        options.MapInboundClaims = false;
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidIssuer = jwt.Issuer,
+            ValidateAudience = true,
+            ValidAudience = jwt.Audience,
+            ValidateIssuerSigningKey = true,
+            IssuerSigningKey = signingKey,
+            ValidateLifetime = true,
+            ClockSkew = TimeSpan.FromSeconds(30),
+            NameClaimType = "sub",
+            RoleClaimType = "role"
+        };
+    });
+
+builder.Services.AddAuthorizationBuilder()
+    .AddPolicy("PlatformAdmin", policy => policy.RequireRole("admin"));
+
+// Per-email throttle for magic-link requests lives here (in-memory; single instance — §8.1).
+builder.Services.AddMemoryCache();
+
+// Transport-level guard on the auth endpoints: caps requests per client IP so token
+// verify/refresh can't be brute-forced or the mailer abused. In-memory, single instance.
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy("auth", context =>
+    {
+        var ip = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        return RateLimitPartition.GetFixedWindowLimiter(ip, _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = 20,
+            Window = TimeSpan.FromMinutes(1),
+            QueueLimit = 0
+        });
+    });
+});
+
+// Auth services. JwtIssuer is stateless (config only) → singleton; the rest touch the DbContext.
+builder.Services.AddSingleton<JwtIssuer>();
+builder.Services.AddScoped<AuthClaimsFactory>();
+builder.Services.AddScoped<RefreshTokenService>();
+builder.Services.AddScoped<AuthTokenService>();
+builder.Services.AddScoped<MagicLinkService>();
+
+// FluentValidation validators (request DTOs) — resolved by the reusable ValidationFilter<T>.
+builder.Services.AddValidatorsFromAssemblyContaining<MagicLinkRequest>();
+
+// Email: real Resend when a key is present, else the console dev sink (so local auth works
+// without a Resend domain — §7.2).
+var resendKey = builder.Configuration["Resend:ApiKey"];
+if (!string.IsNullOrWhiteSpace(resendKey))
+{
+    builder.Services.AddResend(o => o.ApiToken = resendKey);
+    builder.Services.AddScoped<IEmailSender, ResendEmailSender>();
+}
+else
+{
+    builder.Services.AddSingleton<IEmailSender, ConsoleEmailSender>();
+}
+
 var app = builder.Build();
 
 // Migrate-on-startup — safe on the single Render instance (deployment gotcha). Applies any
@@ -49,6 +147,11 @@ app.UseExceptionHandler();
 app.UseStatusCodePages();
 app.UseCors();
 
+app.UseRateLimiter();
+app.UseAuthentication();
+app.UseAuthorization();
+
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
+app.MapAuthEndpoints();
 
 app.Run();

@@ -402,6 +402,20 @@ Roles are claims derived at login from domain state (decision 1): Customer alway
 
 The dual-role model makes authorization **action-scoped, not session-scoped**: the same token carries both Customer and Provider claims; the endpoint decides which scoping applies, so a tutor books another tutor's lesson with the same login.
 
+### Chunk 3 as-built refinements (auth + BFF)
+
+Implemented in Chunk 3; these refine the §7 sketch without changing intent:
+- **JWT** is symmetric **HS256** (one API issues + validates its own tokens). Config in `Jwt:*` — `SigningKey` (≥32 bytes, secret), issuer/audience `service-marketplace`, **access 15 min**, **refresh 30 days (rotating)**. JwtBearer runs with `MapInboundClaims=false` and `NameClaimType="sub"`/`RoleClaimType="role"` so claims stay verbatim. Claims: `sub`, `email`, and multi-valued `role` (`customer` always; `provider` **+ `provider_id`** iff a `ProviderProfile` exists; `admin` iff `IsPlatformAdmin`) — built by one `AuthClaimsFactory` from domain state. `PlatformAdmin` policy = `RequireRole("admin")`.
+- **Magic-link token**: 256-bit `RandomNumberGenerator` value (Base64Url in the link), stored only as a **lowercase-hex SHA-256** hash (high-entropy input ⇒ a fast hash is correct, not bcrypt). **15-min TTL, single-use** via an atomic `ExecuteUpdateAsync` that flips `ConsumedAt` from null (race-safe). The **user is created at verify time**, not request time (keeps the request path enumeration-safe and the user table clean). `Purpose` = Signup/Login is server-internal; the request response is identical either way.
+- **Anti-abuse**: request is **enumeration-safe** (constant response) + a **per-email in-memory throttle** (cooldown + hourly cap via `IMemoryCache`), and `request`/`verify`/`refresh`/`demo-login` sit behind an **IP-partitioned rate-limit policy** (`auth`, 20/min). In-memory, single-instance — the documented §8.1 posture.
+- **Refresh rotation** revokes the presented token and links `ReplacedByTokenId`; **replay of a revoked token revokes the user's whole active refresh set** (family revocation). Verified end-to-end.
+- **Email** behind `IEmailSender`: **Resend** (official SDK, `AddResend`) when `Resend:ApiKey` is set, else a **console dev sink** that logs the link — so local auth works with no Resend domain.
+- **Endpoints** (`/api/auth`): `magic/request`, `magic/verify`, `refresh`, `logout`, `me`, `demo-login`. `logout` is **possession-based** (revokes the presented refresh token, no `[Authorize]`) so it works with an expired access token. `demo-login` is **config-gated** (`Auth:DemoLoginEnabled`; mapped only when on) and get-or-creates three persona users (`demo.{customer,provider,admin}@marketplace.test`; admin gets `IsPlatformAdmin`) — the three demo doors.
+- **Validation**: FluentValidation established here via a reusable `ValidationFilter<T>` endpoint filter + `WithValidation<T>()` extension (Common/) — the pattern every later domain reuses.
+- **AuthResponse is lean** — tokens + expiries only. The BFF derives identity by decoding the (self-issued, trusted) access token; `GET /me` is the authoritative identity read.
+- **BFF (§7.4) as built**: the access + refresh pair is sealed with **AES-GCM (Web Crypto, key = SHA-256 of `SESSION_SECRET`)** into a single `session` cookie — **HttpOnly, `Secure` (prod), SameSite=Lax, same-origin** — with **no server session store**. `hooks.server.ts` unseals, **silently refreshes** when the access token is within 15s of expiry (re-sealing the cookie), and sets `locals.user` + `locals.accessToken`. Routes: `/auth` (`?/request`, `?/demo` actions), `/auth/verify` (GET → seal → **fixed** redirect to `/`, no open redirect), `/logout` (POST → revoke + clear). BFF env: `PUBLIC_API_BASE_URL` (browser), `API_BASE_URL` (server), `SESSION_SECRET` (server). Internal links use SvelteKit `resolve()` (satisfies `svelte/no-navigation-without-resolve`; the project-wide convention going forward).
+- **Packages**: `Microsoft.AspNetCore.Authentication.JwtBearer` 10.0.9, `Resend` 0.6.0, `FluentValidation.DependencyInjectionExtensions` 12.1.1.
+
 ---
 
 ## 8. Where Upstash Redis & Cloudflare R2 each earn their place
