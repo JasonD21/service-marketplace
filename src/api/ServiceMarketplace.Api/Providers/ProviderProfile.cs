@@ -35,12 +35,24 @@ public class ProviderProfile : IUpdatable
 
     public int ReviewCount { get; set; }
 
-    // --- Stripe Connect (cached from account.updated; Stripe is the source of truth) ---
-    public string? StripeConnectedAccountId { get; set; }
+    // --- Paystack payout (a transfer recipient; §5.3). Payout-ready = a recipient exists. ---
+    /// <summary>Paystack transfer recipient code (<c>RCP_…</c>) — the payout target for releases.</summary>
+    public string? PaystackRecipientCode { get; set; }
 
-    public bool ChargesEnabled { get; set; }
+    /// <summary>Paystack bank code (SA/ZAR) the recipient was created against.</summary>
+    public string? BankCode { get; set; }
 
-    public bool PayoutsEnabled { get; set; }
+    /// <summary>Bank display name, snapshotted for the dashboard.</summary>
+    public string? BankName { get; set; }
+
+    /// <summary>Last 4 digits of the payout account — display only; we don't persist the full number.</summary>
+    public string? AccountNumberLast4 { get; set; }
+
+    /// <summary>Account holder name (resolved from Paystack where available).</summary>
+    public string? AccountName { get; set; }
+
+    /// <summary>True once a Paystack recipient exists — the onboarding gate for listing/receiving.</summary>
+    public bool IsPayoutReady => PaystackRecipientCode is not null;
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 

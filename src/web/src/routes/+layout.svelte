@@ -14,8 +14,10 @@
 			<a href={resolve('/')} class="font-semibold">Service Marketplace</a>
 			<div class="flex items-center gap-4 text-sm text-ink-muted">
 				<a href={resolve('/')} class="hover:text-ink">Browse</a>
-				{#if isProvider}
-					<a href={resolve('/dashboard')} class="hover:text-ink">Provider</a>
+				{#if user}
+					<a href={resolve('/dashboard')} class="hover:text-ink"
+						>{isProvider ? 'Provider' : 'Become a provider'}</a
+					>
 				{/if}
 				{#if isAdmin}
 					<a href={resolve('/admin')} class="hover:text-ink">Admin</a>

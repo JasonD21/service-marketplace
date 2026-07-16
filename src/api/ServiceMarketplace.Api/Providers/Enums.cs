@@ -3,9 +3,13 @@ namespace ServiceMarketplace.Api.Providers;
 /// <summary>Lifecycle of a provider's account. Persisted as a string.</summary>
 public enum ProviderStatus
 {
-    /// <summary>Created but not yet cleared by Stripe Connect (charges/payouts disabled).</summary>
+    /// <summary>Profile created but not yet payout-ready (no Paystack transfer recipient).</summary>
     Onboarding,
+
+    /// <summary>Payout-ready — can list services and receive bookings.</summary>
     Active,
+
+    /// <summary>Soft-deleted / moderated off the marketplace.</summary>
     Suspended
 }
 

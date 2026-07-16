@@ -1,4 +1,6 @@
+using System.Net.Http.Headers;
 using System.Text;
+using System.Text.Json.Serialization;
 using System.Threading.RateLimiting;
 using FluentValidation;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -9,12 +11,19 @@ using Resend;
 using ServiceMarketplace.Api.Identity;
 using ServiceMarketplace.Api.Infrastructure.Auth;
 using ServiceMarketplace.Api.Infrastructure.Email;
+using ServiceMarketplace.Api.Infrastructure.Paystack;
 using ServiceMarketplace.Api.Infrastructure.Persistence;
+using ServiceMarketplace.Api.Providers;
 
 var builder = WebApplication.CreateBuilder(args);
 
 // Consistent RFC-7807 error responses.
 builder.Services.AddProblemDetails();
+
+// Serialize enums as their string names (matches the DB storage + a clean client contract:
+// "Instant"/"Request", not 0/1) — applied to Minimal API request binding and responses.
+builder.Services.ConfigureHttpJsonOptions(options =>
+    options.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
 
 // EF Core / Neon Postgres — snake_case naming so the model lines up with the schema
 // (including the raw-SQL exclusion constraint).
@@ -133,6 +142,21 @@ else
     builder.Services.AddSingleton<IEmailSender, ConsoleEmailSender>();
 }
 
+// ── Paystack (Chunk 4) ─────────────────────────────────────────────────────────
+// Typed HttpClient with the base address + Bearer secret key set at registration. No official
+// .NET SDK — a thin PaystackClient wraps the REST API. Amounts are ZAR minor units (cents).
+builder.Services.Configure<PaystackOptions>(builder.Configuration.GetSection(PaystackOptions.SectionName));
+var paystack = builder.Configuration.GetSection(PaystackOptions.SectionName).Get<PaystackOptions>() ?? new();
+builder.Services.AddHttpClient<PaystackClient>(client =>
+{
+    client.BaseAddress = new Uri(paystack.BaseUrl);
+    if (!string.IsNullOrWhiteSpace(paystack.SecretKey))
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", paystack.SecretKey);
+});
+
+// Providers domain (payout onboarding + profile).
+builder.Services.AddScoped<ProviderService>();
+
 var app = builder.Build();
 
 // Migrate-on-startup — safe on the single Render instance (deployment gotcha). Applies any
@@ -153,5 +177,6 @@ app.UseAuthorization();
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 app.MapAuthEndpoints();
+app.MapProviderEndpoints();
 
 app.Run();

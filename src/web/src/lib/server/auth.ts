@@ -1,5 +1,7 @@
+import { env } from '$env/dynamic/private';
+import type { Cookies } from '@sveltejs/kit';
 import { apiServer } from '$lib/server/api';
-import type { Session } from '$lib/server/session';
+import { SESSION_COOKIE, setSessionCookie, unseal, type Session } from '$lib/server/session';
 
 /** Shape of the API's AuthResponse (§9). */
 type AuthResponse = {
@@ -76,6 +78,21 @@ export async function logout(refreshToken: string, fetchFn: typeof fetch): Promi
 		undefined,
 		fetchFn
 	);
+}
+
+/**
+ * Force a token rotation and re-seal the cookie — used right after a domain change that alters the
+ * caller's claims (e.g. becoming a provider) so the new `provider`/`provider_id` claims land in the
+ * session immediately rather than on the next silent refresh.
+ */
+export async function forceSessionRefresh(cookies: Cookies, fetchFn: typeof fetch): Promise<void> {
+	const secret = env.SESSION_SECRET;
+	const sealed = cookies.get(SESSION_COOKIE);
+	if (!secret || !sealed) return;
+	const session = await unseal(sealed, secret);
+	if (!session) return;
+	const refreshed = await refreshSession(session.refresh, fetchFn);
+	if (refreshed) await setSessionCookie(cookies, refreshed, secret);
 }
 
 /** Open a seeded-persona session (the three demo doors). Null if the API declines/disabled. */

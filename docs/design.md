@@ -1,23 +1,23 @@
 # Project 3 — Subscription-Based Service Marketplace MVP
 ### Design & Scope Document
 
-A two-sided service marketplace where providers list bookable services, customers reserve a slot and pay, and the platform takes a percentage cut. Includes provider onboarding via Stripe Connect, availability calendars with concurrency-safe booking, **three payment surfaces** (per-booking transactional charges, a provider→platform commission subscription, and customer→provider memberships), reviews, and a platform/admin console. The demo vertical is **local tutoring/lessons** (expandable to home/trade services later).
+A two-sided service marketplace where providers list bookable services, customers reserve a slot and pay, and the platform takes a percentage cut. Includes provider payout onboarding via **Paystack** (a South-Africa-native rail), availability calendars with concurrency-safe booking, an **escrow money flow** (platform-held funds released to the provider on delivery), **three payment surfaces** (per-booking transactional charges, a provider→platform commission subscription, and customer→provider memberships), reviews, and a platform/admin console. The demo vertical is **local tutoring/lessons** (expandable to home/trade services later).
 
-This document is the complete blueprint: every feature, entity, flow, endpoint, and architectural decision, with the reasoning behind each. It is the third of three portfolio projects (Project 2 — Workflow Automation Dashboard — and Project 1 — AI-Powered Support Agent — are complete and live) and the payments/marketplace stretch build. All Stripe behaviours below were verified against Stripe's current documentation rather than assumed.
+This document is the complete blueprint: every feature, entity, flow, endpoint, and architectural decision, with the reasoning behind each. It is the third of three portfolio projects (Project 2 — Workflow Automation Dashboard — and Project 1 — AI-Powered Support Agent — are complete and live) and the payments/marketplace stretch build. The payment rail is **Paystack** (the original Stripe Connect design couldn't be onboarded from South Africa — see §3/§5); all Paystack behaviours below were verified against current Paystack documentation rather than assumed.
 
 ---
 
 ## 1. Purpose & goals
 
-This project closes the last of the three portfolio gaps: **production-SaaS patterns**, specifically the dimension Projects 1 and 2 didn't touch — **moving other people's money**. Where P2 proved multi-provider OAuth and background processing, and P1 proved RAG and multi-tenancy, P3 proves the cluster a large, well-paying slice of the freelance market hires for and almost nobody's public portfolio can show: a two-sided marketplace with real Stripe Connect — split payments, connected-account onboarding with KYC, payouts, refunds, and disputes.
+This project closes the last of the three portfolio gaps: **production-SaaS patterns**, specifically the dimension Projects 1 and 2 didn't touch — **moving other people's money**. Where P2 proved multi-provider OAuth and background processing, and P1 proved RAG and multi-tenancy, P3 proves the cluster a large, well-paying slice of the freelance market hires for and almost nobody's public portfolio can show: a two-sided marketplace with a real payment rail (**Paystack**) — split payments, programmatic payouts (Transfers), an escrow money-state-machine held in our own domain, refunds, and disputes.
 
 **Four capability clusters demonstrated**
 - **Two-sided marketplace domain modelling** — three actors with genuinely different trust postures and an economy between them.
-- **Payments & Stripe Connect** — the scarce, high-value proof point. Test mode is fine; the integration code is identical to live.
+- **Payments & marketplace escrow (Paystack)** — the scarce, high-value proof point: split payments, programmatic payouts (Transfers), and a hold-until-delivered escrow modelled in our own domain.
 - **Concurrency-safe booking** — availability/slot allocation where two customers can never win the same slot. The systems-correctness proof point.
 - **Platform/admin operations** — fee configuration, moderation, payout and dispute oversight; the marketplace operator's control surface.
 
-Of the three projects, Stripe Connect is the one that makes a hiring client stop scrolling. It is also genuinely the hardest, which is why §5 is the most detailed section and why the difficulty and liability are stated honestly throughout.
+Of the three projects, the payments/escrow marketplace is the one that makes a hiring client stop scrolling. It is also genuinely the hardest, which is why §5 is the most detailed section and why the difficulty and liability are stated honestly throughout. (The rail is Paystack rather than Stripe because Stripe can't be onboarded from South Africa — §3; the marketplace/escrow engineering is what's being demonstrated, and it's rail-agnostic.)
 
 **Goals** (unchanged across the three projects)
 - A substantial, publicly visible project on GitHub with a strong README and a live deployed demo.
@@ -32,19 +32,19 @@ Of the three projects, Stripe Connect is the one that makes a hiring client stop
 
 ## 2. The product & its three actors
 
-**Three actors.** The **provider** (sell side) onboards through Stripe Connect KYC, lists services, sets availability and each service's booking mode, approves/declines requests, marks delivery, and receives payouts. The **customer** (buy side) browses and searches, books a slot, pays, attends, reviews, and cancels under policy. The **platform/admin** (operator) configures the platform fee, moderates providers/services/reviews, oversees bookings, payments, payouts and disputes, and reads marketplace-wide metrics.
+**Three actors.** The **provider** (sell side) sets up a **Paystack payout account** (a transfer recipient), lists services, sets availability and each service's booking mode, approves/declines requests, marks delivery, and receives payouts. The **customer** (buy side) browses and searches, books a slot, pays, attends, reviews, and cancels under policy. The **platform/admin** (operator) configures the platform fee, moderates providers/services/reviews, oversees bookings, payments, payouts and disputes, and reads marketplace-wide metrics.
 
-**Identity model.** One `User` carrying a **role set** `{Customer, Provider, Admin}`. Everyone signs up a Customer; *becoming* a provider attaches a `ProviderProfile` and a Stripe connected account — the Airbnb host/guest model. Admin is platform-internal and seeded, never self-serve.
+**Identity model.** One `User` carrying a **role set** `{Customer, Provider, Admin}`. Everyone signs up a Customer; *becoming* a provider attaches a `ProviderProfile` and a Paystack transfer recipient — the Airbnb host/guest model. Admin is platform-internal and seeded, never self-serve.
 
-**Mental model — four verbs: list → book → pay → settle.** A provider lists a bookable service with availability; a customer reserves a slot; payment authorizes and later captures with the platform's cut skimmed via Connect's application fee; funds settle to the provider's connected account, the platform keeps its fee. Reviews close the loop once a booking is delivered.
+**Mental model — four verbs: list → book → pay → settle.** A provider lists a bookable service with availability; a customer reserves a slot; payment is **collected to the platform** and **held in escrow**; on delivery the platform **releases** the provider's share via a Paystack Transfer and keeps its fee. Reviews close the loop once a booking is delivered.
 
-**"Pay" has three modes.** Per-booking (transactional), redeem-a-credit (customer membership), and the recurring membership/subscription billing itself. There is also a **provider→platform money relationship** — the commission-tier subscription — so the platform has its own recurring revenue line, not only per-booking application fees. Each actor gains a subscriber facet: a provider can subscribe *to the platform*; a customer can subscribe *to a provider*.
+**"Pay" has three modes.** Per-booking (transactional escrow), redeem-a-credit (customer membership), and the recurring membership/subscription billing itself. There is also a **provider→platform money relationship** — the commission-tier subscription — so the platform has its own recurring revenue line, not only per-booking fees. Each actor gains a subscriber facet: a provider can subscribe *to the platform*; a customer can subscribe *to a provider*.
 
-**Trust postures — five, one of them new to this portfolio.** A marketplace must be discoverable, so browsing and searching providers/services is a **public, anonymous read surface** (auth is required only to book). Then: authenticated **customer** actions, scoped to self; authenticated **provider** actions, scoped by provider-role + ownership; **admin**, cross-cutting read/write; and **Stripe webhooks**, no JWT, signature-verified. The public-read surface is the wrinkle P1 and P2 didn't have — and it's the right call here.
+**Trust postures — five, one of them new to this portfolio.** A marketplace must be discoverable, so browsing and searching providers/services is a **public, anonymous read surface** (auth is required only to book). Then: authenticated **customer** actions, scoped to self; authenticated **provider** actions, scoped by provider-role + ownership; **admin**, cross-cutting read/write; and **Paystack webhooks**, no JWT, signature-verified. The public-read surface is the wrinkle P1 and P2 didn't have — and it's the right call here.
 
 **Tenancy contrast.** Unlike P1, this is *not* multi-tenant isolation — it's a single shared marketplace with role-based ownership scoping. Same shared schema, but the enforcement model is "you own these rows," not "your tenant is invisible to other tenants." The README states the contrast deliberately: knowing *when* multi-tenancy is and isn't the right tool is itself a signal.
 
-**Demo narrative.** A seeded tutoring marketplace: a few tutors (Maths, guitar, Angular mentoring) with real availability and Stripe test-mode connected accounts pre-onboarded; a couple of completed bookings with reviews; one pending request-to-book. The live demo has three doors — browse-and-book as a customer (Stripe test card), explore a provider dashboard (earnings, availability, a pending request to approve), and explore the admin dashboard (fee config, payouts, metrics). Read-only/test wherever a visitor could otherwise break things.
+**Demo narrative.** A seeded tutoring marketplace: a few tutors (Maths, guitar, Angular mentoring) with real availability and Paystack test-mode payout recipients pre-set; a couple of completed bookings with reviews; one pending request-to-book. The live demo has three doors — browse-and-book as a customer (Paystack test card), explore a provider dashboard (earnings, availability, a pending request to approve), and explore the admin dashboard (fee config, payouts, metrics). Read-only/test wherever a visitor could otherwise break things.
 
 ---
 
@@ -56,7 +56,7 @@ Of the three projects, Stripe Connect is the one that makes a hiring client stop
 - Magic-link + JWT; one `User` with role set `{Customer, Provider, Admin}`; become-a-provider flow. Admin seeded, not self-serve.
 
 **Provider onboarding & profile**
-- Stripe Connect **Express** onboarding: account create → hosted onboarding → return/refresh → `account.updated` gating (no listing or receiving until `charges_enabled` + `payouts_enabled`).
+- **Paystack payout onboarding**: collect bank + account number → (optional) Validate Account → **create a Transfer Recipient** (`recipient_code`); no listing or receiving until **payout-ready** (recipient present). Synchronous — no KYC redirect or capability webhook.
 - Profile: display name, bio, photo (R2), subject/category, location/service-area, default booking mode.
 
 **Services, availability & plans**
@@ -67,47 +67,49 @@ Of the three projects, Stripe Connect is the one that makes a hiring client stop
 **Discovery (public, anonymous)**
 - Browse / search / filter providers and services; provider and service detail pages with live availability.
 
-**Transactional booking & payment**
-- Pick slot → authorize (manual-capture hold) → confirmed (instant) or pending → provider approves (request); decline/lapse voids the hold.
-- Connect **destination charge + application fee** at the provider's current commission rate; capture on delivery; the deferred-charge fallback for far-out bookings (§5.5).
-- Cancellation/refund under the 24h policy: void uncaptured holds; refund captured charges with transfer reversal.
+**Transactional booking & payment (Paystack escrow)**
+- Pick slot → **collect to the platform** (Paystack Initialize Transaction, ZAR) → confirmed (instant) or pending → provider approves (request); funds **held in escrow** in our ledger.
+- On delivery → **release**: Transfer `(amount − platform fee)` to the provider's recipient; platform keeps its fee at the current commission rate.
+- Cancellation/refund under the 24h policy: refund the collected charge before release; escrow reversed.
 
-**Provider subscriptions (Billing, platform = merchant of record)**
-- Two commission tiers (Free / Pro); subscribe / upgrade / cancel; tier sets `application_fee_percent`; failed renewal → dunning → downgrade to Free.
+**Provider subscriptions (platform = merchant of record)**
+- Two commission tiers (Free / Pro) via Paystack **Plan + Subscription**; subscribe / upgrade / cancel; tier sets the platform fee %; failed renewal → dunning → downgrade to Free.
 
-**Customer memberships (Billing-on-Connect, provider = merchant of record)**
-- Subscribe to a provider's plan → period-resetting credits; redeem a credit at booking instead of paying; failed renewal → suspend entitlement; cancel.
+**Customer memberships (Paystack subaccount split, provider = settled party)**
+- Subscribe to a provider's plan → period-resetting credits; redeem a credit at booking instead of paying; the provider is settled their share via **subaccount split**; failed renewal → suspend entitlement; cancel.
 
 **Booking management & reviews**
 - Provider: upcoming/past bookings, approve/decline requests, mark delivered, earnings view.
 - Customer reviews provider after a *completed* booking; one per booking; rating + text; aggregate shown on the provider.
 
 **Payouts & admin**
-- Stripe-managed payouts to the connected account (Express default schedule); earnings read from Stripe balance/transfers/fees.
+- **Paystack Transfers** to the provider's recipient on release; earnings read from our ledger, reconciled against transfer status via webhook.
 - Admin: platform fee/tier config; moderation (suspend providers/services/reviews); bookings/payments/payouts oversight; dispute visibility; marketplace metrics.
 
-**Webhooks (signature-verified, idempotent — the P2 discipline, Stripe-specific)**
-- Connect/onboarding, payments, payouts, and Billing events (full set in §5.10).
+**Webhooks (signature-verified, idempotent — the P2 discipline)**
+- A single Paystack endpoint (HMAC-SHA512): `charge.success`, `transfer.*`, `refund.processed`, subscription events (full set in §5.9).
 
-**Demo** — seeded tutoring marketplace, three doors, test-mode connected accounts and cards.
+**Demo** — seeded tutoring marketplace, three doors, test-mode payout recipients and cards.
 
 ### Deliberately out of v1 (considered, deferred)
 
 - **Live chat/messaging** between customer and provider — a whole product; v1 offers a booking-note field instead.
-- **In-app dispute *resolution* console** — v1 surfaces Stripe disputes, handles `charge.dispute.created`, and supports the refund path; it does not build a mediation/evidence workflow. Documented stretch.
-- **Full off-session re-authorization** for far-future holds beyond the v1 deferred-charge fallback (§5.5) — documented.
+- **In-app dispute *resolution* console** — v1 surfaces disputes/chargebacks, handles the dispute webhook, and supports the refund path; it does not build a mediation/evidence workflow. Documented stretch.
+- **Delayed / off-session re-collection** for far-future bookings — v1 collects at booking and holds in escrow; a "collect closer to the slot" flow is documented but out.
 - **Platform-wide membership** (credits spendable across many providers) — explicitly out: it makes the platform hold customers' money for undelivered lessons (liability + reconciliation).
-- **Multi-currency / cross-border Connect** — single currency (USD) in v1.
-- **Payout-schedule control / instant payouts** — Express default automatic payouts only.
-- **Tax (Stripe Tax), PDF invoices/receipts** beyond Stripe defaults; **promo codes / referrals**.
+- **Multi-currency / cross-border** — single currency (**ZAR**) in v1.
+- **Payout-schedule control / instant payouts** — Paystack default settlement schedule only.
+- **Tax, PDF invoices/receipts** beyond Paystack defaults; **promo codes / referrals**.
 - **Waitlists, group/multi-seat sessions** — 1:1 bookings only.
 - **Provider teams / multiple staff** — one provider = one calendar.
 - **Inter-booking buffers** and **auto-booked recurring fixed slots** — documented next steps.
 - Mobile app; multi-language; real-time availability push; review ML moderation; provider review replies.
 
-### External dependency — verified, resolved
+### External dependency — the payment rail (resolved: Paystack, not Stripe)
 
-The payment layer assumes Stripe Connect can run from South Africa. As of 2026, Stripe does **not directly support businesses registered in South Africa** for live operation — SA sits in Stripe's extended network via Paystack. This does **not** block the project, which is explicitly **test-mode only with no real payouts**: the restriction bites on going live, not on building/demoing a Connect integration whose code is identical to live. Resolution: build on a **test-mode/sandbox platform configured as a supported country (US)**, which unlocks every Connect feature in test, and use **USD** as the currency (a US test platform avoids cross-border application-fee settlement quirks; demo prices are illustrative). This becomes a documented honesty point — the same move as P2's Google-verification handling: "test-mode demonstration; a live SA deployment would route through Paystack or a UK/US entity." One hands-on confirmation before the payment chunks: that the test-mode Connect platform can be created.
+The original design used **Stripe Connect**. In practice Stripe **cannot be onboarded from South Africa** — you can't create the account — so the rail is **Paystack**, which is SA-native and, unlike the Stripe workaround, **live-capable in ZAR** (not merely a test-mode demonstration). Paystack accepts **individual / "Starter"** signups (no company registration; test keys are issued immediately, activation docs apply only to going live), and its **Transfers**, **subaccounts/splits**, and **Validate Account** APIs are all available for SA in ZAR — everything the marketplace needs.
+
+The trade-off is honest: Stripe Connect is the more famous marketplace buzzword, but Paystack has **no auth-and-hold**, so the escrow (hold-until-delivered, then release) moves into **our own domain/ledger** with Paystack doing the money movement — a *stronger* systems story (the correctness is ours, DB-guaranteed), and one that actually runs from South Africa. Full architecture in §5. There is **no official Paystack .NET SDK**; we integrate via a small typed `PaystackClient` over `HttpClient`.
 
 ---
 
@@ -123,11 +125,11 @@ Eight domain folders map to namespaces in the monolith: **Identity, Providers, C
 - `RefreshToken` — `Id`, `UserId`, `TokenHash`, `ExpiresAt`, `RevokedAt?`, `ReplacedByTokenId?`, `CreatedAt`.
 
 **Providers**
-- `ProviderProfile` — `Id`, `UserId` (FK, unique 1:1), `DisplayName`, `Bio`, `PhotoKey?` (R2 object key), `Category`, `Location`, `DefaultBookingMode` (Instant/Request), `Status` (Onboarding/Active/Suspended), `AvgRating`, `ReviewCount` (denormalized), `StripeConnectedAccountId?`, `ChargesEnabled`, `PayoutsEnabled`, `CreatedAt`, `UpdatedAt`.
+- `ProviderProfile` — `Id`, `UserId` (FK, unique 1:1), `DisplayName`, `Bio`, `PhotoKey?` (R2 object key), `Category`, `Location`, `DefaultBookingMode` (Instant/Request), `Status` (Onboarding/Active/Suspended), `AvgRating`, `ReviewCount` (denormalized), `PaystackRecipientCode?` (transfer recipient), `BankCode?`, `BankName?`, `AccountNumberLast4?`, `AccountName?`, `CreatedAt`, `UpdatedAt`. **Payout-ready** = a `PaystackRecipientCode` exists.
 
 **Catalog**
 - `Service` — `Id`, `ProviderId` (FK), `Title`, `Description`, `Category`, `DurationMinutes`, `Price`, `Currency`, `BookingMode` (Instant/Request, defaults from the provider), `IsActive`, `CreatedAt`, `UpdatedAt`.
-- `MembershipPlan` — `Id`, `ProviderId` (FK), `Name`, `Price`, `Interval` (Monthly v1), `CreditsPerPeriod`, `AppliesToScope` (AllServices/Category/SpecificServices + list), `IsActive`, `StripeProductId?`, `StripePriceId?` (on the connected account).
+- `MembershipPlan` — `Id`, `ProviderId` (FK), `Name`, `Price`, `Interval` (Monthly v1), `CreditsPerPeriod`, `AppliesToScope` (AllServices/Category/SpecificServices + list), `IsActive`, `PaystackPlanCode?`, `PaystackSubaccountCode?` (the provider's split subaccount).
 
 **Availability**
 - `AvailabilityRule` — `Id`, `ProviderId`, `DayOfWeek`, `StartTime`, `EndTime`, `TimeZone` (IANA, the provider's), `IsActive`.
@@ -136,19 +138,19 @@ Eight domain folders map to namespaces in the monolith: **Identity, Providers, C
 
 **Bookings**
 - `Booking` — `Id`, `CustomerUserId` (FK), `ProviderId` (FK), `ServiceId` (FK), `StartUtc`, `EndUtc` (the time range the §6 exclusion constraint guards), `Status` (PendingApproval/Confirmed/Completed/Declined/Expired/Cancelled), `BookingMode` (snapshot), `PaymentMode` (PerBooking/MembershipCredit), `PriceSnapshot`, `Currency`, `CancellationReason?`, `CreatedAt`, `ConfirmedAt?`, `CompletedAt?`, `CancelledAt?`.
-- `Payment` — `Id`, `BookingId` (FK, 1:1), `Kind` (Hold/DeferredCharge), `StripePaymentIntentId`, `StripeChargeId?`, `Status` (RequiresCapture/Captured/Canceled/Refunded/PartiallyRefunded/Failed), `Amount`, `Currency`, `ApplicationFeeAmount`, `CommissionPctSnapshot`, `CaptureBefore?`, `CapturedAt?`, `RefundedAt?`, `CreatedAt`.
+- `Payment` — `Id`, `BookingId` (FK, 1:1), `PaystackReference` (transaction ref), `PaystackTransactionId?`, `Status` (Initialized/Held/Released/Refunded/PartiallyRefunded/Failed — the escrow state), `Amount`, `Currency` (ZAR), `PlatformFeeAmount`, `CommissionPctSnapshot`, `PaystackTransferCode?` (set on release), `TransferStatus?` (Pending/Success/Failed/Reversed), `CollectedAt?`, `ReleasedAt?`, `RefundedAt?`, `CreatedAt`.
 
 **Reviews**
 - `Review` — `Id`, `BookingId` (FK, unique — one per booking), `CustomerUserId`, `ProviderId` (denormalized for the aggregate), `Rating` (1–5), `Text?`, `IsHidden` (admin moderation), `CreatedAt`.
 
 **Subscriptions**
-- `ProviderSubscription` — `Id`, `ProviderId` (FK, unique 1:1), `Tier` (Free/Pro), `Status` (Active/PastDue/Canceled), `CurrentPeriodEnd?`, `StripeCustomerId` (provider as a platform customer), `StripeSubscriptionId?`, `CreatedAt`, `UpdatedAt`. Free is the default and carries no Stripe subscription; Pro carries one.
-- `CustomerMembership` — `Id`, `CustomerUserId` (FK), `ProviderId` (FK), `MembershipPlanId` (FK), `Status` (Active/PastDue/Suspended/Canceled), `CurrentPeriodStart?`, `CurrentPeriodEnd?`, `StripeSubscriptionId?` (on the connected account), `ConnectedCustomerId` (the customer's Stripe Customer record **on that provider's connected account**), `CreatedAt`. At most **one active membership per (customer, provider)**.
+- `ProviderSubscription` — `Id`, `ProviderId` (FK, unique 1:1), `Tier` (Free/Pro), `Status` (Active/PastDue/Canceled), `CurrentPeriodEnd?`, `PaystackCustomerCode?` (provider as a platform customer), `PaystackSubscriptionCode?`, `CreatedAt`, `UpdatedAt`. Free is the default and carries no Paystack subscription; Pro carries one.
+- `CustomerMembership` — `Id`, `CustomerUserId` (FK), `ProviderId` (FK), `MembershipPlanId` (FK), `Status` (Active/PastDue/Suspended/Canceled), `CurrentPeriodStart?`, `CurrentPeriodEnd?`, `PaystackSubscriptionCode?`, `PaystackCustomerCode?` (the customer's Paystack customer), `CreatedAt`. Settlement to the provider is via the plan's **subaccount split**. At most **one active membership per (customer, provider)**.
 - `MembershipCreditLedger` — append-only: `Id`, `CustomerMembershipId` (FK), `EntryType` (Grant/Redemption/Expiry), `Amount` (±), `BookingId?` (set on redemptions), `PeriodKey`, `CreatedAt`. Balance = sum of entries.
 
 **Platform**
 - `PlatformSettings` (singleton) — `Id`, `FreeCommissionPct`, `ProCommissionPct`, `ProPlanMonthlyPrice`, `Currency`, `CancellationWindowHours` (24), `MinLeadTimeMinutes`, `MaxHorizonDays`, `UpdatedAt`. Admin-editable.
-- `ProcessedWebhookEvent` — `StripeEventId` (PK), `Type`, `ProcessedAt`. The idempotency guard.
+- `ProcessedWebhookEvent` — `EventKey` (PK — a stable dedupe key: event type + Paystack reference/id), `Type`, `ProcessedAt`. The idempotency guard.
 - Moderation needs no entity of its own — it is the `Status`/`IsHidden`/`IsActive` flags already on `ProviderProfile`, `Service`, and `Review`.
 
 ### Relationships
@@ -176,7 +178,7 @@ erDiagram
     uuid user_id FK
     enum default_booking_mode
     enum status
-    string stripe_connected_account_id
+    string paystack_recipient_code
     double avg_rating
   }
   SERVICE {
@@ -199,9 +201,9 @@ erDiagram
   PAYMENT {
     uuid id PK
     uuid booking_id FK
-    enum kind
-    string stripe_payment_intent_id
-    int application_fee_amount
+    string paystack_reference
+    string paystack_transfer_code
+    int platform_fee_amount
     enum status
   }
   CUSTOMER_MEMBERSHIP {
@@ -210,7 +212,7 @@ erDiagram
     uuid provider_id FK
     uuid plan_id FK
     enum status
-    string connected_customer_id
+    string paystack_customer_code
   }
   MEMBERSHIP_CREDIT_LEDGER {
     uuid id PK
@@ -253,71 +255,72 @@ Implemented in Chunk 2; these refine the entity sketches above without changing 
 - **PKs** are app-generated `Guid.CreateVersion7()` (time-ordered, index-local); **enums are stored as strings** via a global model convention; **every FK is `Restrict`** (no cascade) to protect financial/audit rows; decimals are `(18,2)`; `UpdatedAt` is auto-stamped on save via an `IUpdatable` marker.
 - **Identity** uses `IdentityUserContext<ApplicationUser, Guid>` — no `AspNetRoles*` tables (roles come from domain state, decision 1) — and the four Identity tables are renamed to snake_case (`users`, `user_claims`, `user_logins`, `user_tokens`).
 - **No JSONB in v1.** `MembershipPlan` applicability became a queryable `AppliesToScope` enum + a native Postgres `uuid[]` `AppliesToServiceIds` + a nullable `AppliesToCategory`, not one JSON blob. `MembershipPlan` also gained `Currency` and `CreatedAt`.
-- **`Payment`** amounts are `long` (Stripe minor units, matching Stripe.NET); `StripeSetupIntentId` was added for the §5.5 deferred-charge branch; all Stripe-id fields are nullable (populated by their later flow/webhook).
-- **`PlatformSettings`** ships placeholder defaults (commission 15% / 10%, Pro $29/mo, 24h cancel window, 120-min lead, 60-day horizon), admin-editable.
+- **`Payment`** amounts are `long` (minor units — ZAR cents). *Payment-provider pivot:* Chunk 2 originally shipped Stripe-shaped id fields; these are superseded by the Paystack fields in the entity list above (`PaystackReference`/`PaystackTransferCode`/escrow `Status`) and are migrated as the payment chunks land — `ProviderProfile` in Chunk 4, `Payment` in Chunks 6–7. All provider-id fields are nullable (populated by their later flow/webhook).
+- **`PlatformSettings`** ships placeholder defaults (commission 15% / 10%, Pro plan monthly price, 24h cancel window, 120-min lead, 60-day horizon), admin-editable. Currency is **ZAR**.
 - The **§6.3 exclusion constraint** ships as raw SQL in the `InitialCreate` migration (`CREATE EXTENSION btree_gist` + `EXCLUDE USING gist (provider_id WITH =, tstzrange(start_utc, end_utc) WITH &&) WHERE status IN ('PendingApproval','Confirmed')`), verified to reject overlapping active bookings with `23P01`.
 
 ---
 
-## 5. Stripe Connect architecture
+## 5. Payment architecture — Paystack escrow marketplace
 
-The keystone, and where the genuine difficulty and liability live. All Stripe behaviours below are verified against current Stripe documentation.
+The keystone. **Stripe Connect was the original rail; it's replaced by Paystack** because Stripe won't onboard a South African business (see §3). Paystack is SA-native (ZAR, **live-capable — not merely test-mode**), and the swap pushes the marketplace's correctness *into our own domain* — a stronger systems story than leaning on a provider's built-in primitives. All Paystack behaviours below are verified against current Paystack documentation.
 
 ### 5.1 The external dependency, resolved
-See §3 — SA isn't a directly-supported Stripe country in 2026, but the project is test-mode-only, so we build on a **US test platform** in **USD**, document the honesty point, and confirm the platform can be created before the payment chunks.
+See §3 — Stripe won't onboard SA, so the payment rail is **Paystack** (individual/Starter signup, test keys immediate, live-capable in ZAR). No US-platform workaround and no test-mode-only caveat on the rail itself. Integration is a small typed `PaystackClient` over `HttpClient` (Bearer secret key, REST + JSON) — there is no official .NET SDK, and a hand-rolled client is cleaner and demonstrates the integration directly.
 
-### 5.2 Account type — Express
-**Express**, not Standard or Custom. Standard hands the provider a full dashboard and makes them liable for disputes/negatives (weaker proof point — less integration). Custom means we own all KYC UI/compliance. Express is the marketplace sweet spot: Stripe hosts onboarding and identity verification, we control payout timing and branding. The honest cost: **because the platform is responsible for losses on Express connected accounts, we must vet for fraud** (revisited under disputes). Classic Express over the newer Accounts v2 API — better-documented and the right call for a v1 portfolio build.
+### 5.2 The escrow model — platform-held funds, released on delivery
+Paystack has **no auth-and-hold** (no manual-capture equivalent). So the marketplace's hold-and-release lives in **our** ledger, with Paystack doing the actual money movement:
+- **Collect** — at booking, **Initialize Transaction**: the customer pays the **platform** (merchant of record) in ZAR via Paystack Checkout (redirect or inline). `charge.success` confirms it.
+- **Hold** — the funds sit in the platform's Paystack balance; the `Payment` row marks them **held in escrow** against the booking. Nothing reaches the provider yet.
+- **Release** — on delivery, **Transfer** `(amount − platform fee)` to the provider's **transfer recipient** (their SA bank account); the platform keeps its fee.
+- **Refund** — cancellation under policy calls Paystack **Refund**; escrow is reversed.
 
-### 5.3 Onboarding — the connected-account state machine
-Create the account (`type=express`) → create a single-use **Account Link** (`type=account_onboarding`) → redirect the provider to Stripe-hosted onboarding → return to our `return_url`. A returned account might not have finished, so we **retrieve the account and check `charges_enabled`** rather than trusting the redirect, and **listen to `account.updated`** to cache capability-state changes (verifications run continuously and a capability can transition out of active later).
+The platform fee is the resolved commission (§4 decision 6), snapshotted onto `Payment` at charge time — pure arithmetic, since we own the split. This is exactly how real SA marketplaces operate ("platform collects → holds → pays out"), because instant-split rails don't hold.
 
-This maps onto `ProviderProfile.Status`: `Onboarding` until `charges_enabled && payouts_enabled`, then `Active`; a later `account.updated` that drops a capability flips dependent services to unlistable and surfaces a "finish verification" prompt (the P2 reconnect-flow pattern). Account Links are single-use and shown only to the authenticated provider in-app — never emailed; "continue onboarding" regenerates a fresh link.
+### 5.3 Provider payout onboarding — a transfer recipient, not KYC
+No hosted KYC/onboarding redirect (there's no Stripe-Express-style sub-merchant — the **platform** is the merchant). A provider becomes **payout-ready** by giving bank details we turn into a **Transfer Recipient**:
+- List SA banks (`/bank?currency=ZAR`), collect bank + account number, optionally **Validate Account** (an SA-specific Paystack API) to confirm the account name, then **Create Transfer Recipient** (`type=basa`, ZAR) → store `recipient_code` on `ProviderProfile`.
+- `ProviderProfile.Status`: `Onboarding` until a recipient exists and the required profile fields are set, then `Active`. Recipient creation is **synchronous** — no capability webhook at onboarding (contrast Stripe's `account.updated`).
+- The onboarding gate for listing/receiving is "**payout-ready**" (`recipient_code` present) rather than Stripe's `charges_enabled`.
 
-### 5.4 Charge type — destination charges with an application fee
-**Destination charges** (`transfer_data[destination]` + `application_fee_amount`), with `on_behalf_of` set to the provider so it's treated as merchant of record for pricing/descriptor. Flow of funds: the full charge amount lands in the connected account's pending balance, the application fee is transferred back to the platform, and **Stripe's fees come from the platform balance — the platform pays the Stripe fee out of its application fee**, reconciled via built-in application-fee reporting. The customer is a **platform** customer here (the PaymentIntent is created on the platform), which is exactly why the membership path needs a separate customer record on the connected account.
+### 5.4 The three money surfaces
 
-The fee is the resolved commission from §4 decision 6: `application_fee_amount = price × f(tier, settings)`, snapshotted onto `Payment` at charge time.
-
-### 5.5 The three money surfaces
-
-| Surface | Stripe mechanism | Merchant of record | Platform's cut |
+| Surface | Paystack mechanism | Merchant of record | Platform's cut |
 |---|---|---|---|
-| **(a) Transactional booking** | Destination charge, **manual capture** (hold) → capture on delivery | Provider (`on_behalf_of`) | `application_fee_amount` at the resolved tier |
-| **(b) Provider commission subscription** | Billing subscription **billing the connected account**, Prices on the platform | Platform | The subscription fee; the tier sets surface (a)'s app-fee % |
-| **(c) Customer membership** | Billing subscription **on the connected account** (Price + customer live there), `application_fee_percent` | Provider | The `application_fee_percent` on the subscription |
+| **(a) Transactional booking** | Initialize Transaction (collect to platform) → **Transfer on delivery** to the provider's recipient | Platform | `platform fee`, retained before the transfer, at the resolved tier |
+| **(b) Provider commission subscription** | Paystack **Plan + Subscription** billing the provider on the platform's account | Platform | The subscription fee; the tier sets surface (a)'s fee % |
+| **(c) Customer membership** | Paystack **subaccount split** (provider settled their share of each membership charge) | Provider | The split percentage the platform retains |
 
-All three are first-class Stripe patterns (subscriptions from end customer → connected account; to bill platform end customers; to bill connected accounts). Two restrictions we design around: the platform can't update/cancel a subscription it didn't create, nor add an application fee to an invoice it didn't create; and subscriptions aren't auto-cancelled on disconnect — we cancel them and monitor via webhooks.
+(a) is the escrow flow above. (b) and (c) are detailed in their chunks (10/11); (c) uses **subaccounts/splits** — Paystack's instant-settlement primitive — where an escrow hold isn't wanted (a membership isn't tied to one undelivered lesson).
 
-**The >7-day hold corner.** Uncaptured PaymentIntents are cancelled a set number of days (7 by default) after creation, but the real window is card-specific — read `capture_before` on the Charge (Visa shortened some online authorizations to 5 days in April 2024). So:
-- **Booking within ~5 days:** manual-capture hold, capture on delivery (or auto-capture at slot-end). Cancellation before capture = **void** (no money moved, no fees).
-- **Booking further out:** can't hold — collect a **SetupIntent** at booking (save the card, no charge), then create/confirm the PaymentIntent **off-session** at delivery (or, request-mode, at approval). `Payment.Kind` distinguishes `Hold` vs `DeferredCharge`.
-- **Documented stretch:** full re-authorization closer to the slot.
-We store `capture_before` on `Payment` and never assume a flat 7.
-
-### 5.6 Cancellation, refunds, voids
-- **Cancel ≥24h out, hold not captured:** void the PaymentIntent.
-- **Cancel ≥24h out, already captured** (deferred-charge): refund with **`reverse_transfer=true` and `refund_application_fee=true`** for a proportional clawback — because on a destination-charge refund the connected account otherwise keeps the funds and the platform eats the loss.
-- **Cancel <24h out:** no refund; the booking captures normally.
+### 5.5 Cancellation, refunds
+- **Cancel ≥24h out, not yet released:** **Refund** the collected charge; escrow reversed, no transfer made.
+- **Cancel ≥24h out, already released** (edge — provider marked delivered early): refund from the platform and claw the transfer back where possible; otherwise a platform loss surfaced to admin. Kept rare by releasing at slot-end.
+- **Cancel <24h out:** no refund; escrow releases to the provider as normal.
 - **Membership-credit booking cancelled:** no money path — write a compensating `Grant` ledger entry (or not, per the 24h rule).
 
-### 5.7 Disputes — the honest liability reckoning
-Under destination charges, **Stripe debits dispute amounts and fees from the platform account**, and recovery is by reversing the transfer to claw funds back from the connected account. Combined with Express making the platform responsible for connected-account losses, the platform is on the hook for chargebacks and recovers from the provider (which can fail if the provider's balance is empty). v1 scope: **surface** disputes in admin, **handle** `charge.dispute.created`, support the **refund/transfer-reversal** path, document the liability plainly. No mediation/evidence console (a §3 deferral). Understanding who eats the chargeback in a marketplace is itself a senior-level signal.
+### 5.6 Disputes & chargebacks — the honest reckoning
+Because the **platform is merchant of record**, a chargeback hits the **platform's** Paystack balance, and the platform recovers from the provider. Recovery is clean when escrow hasn't been released (we simply don't release it); if already released it may fail — a platform loss. v1 scope: **surface** disputes/chargebacks in admin, handle the relevant webhook, support the **refund** path, document the liability plainly. No mediation/evidence console (a §3 deferral). Who eats the chargeback in a marketplace is itself a senior-level signal.
 
-### 5.8 Payouts
-Express, Stripe-managed, default automatic schedule (no payout-control UI in v1). The provider **earnings view** reads from Stripe (balance, transfers, application-fee records) — Stripe is the source of truth for money, the DB for bookings.
+### 5.7 Payouts & earnings
+Provider payouts are the **Transfers** made on release — Paystack pushes to the recipient's SA bank on the default settlement schedule. The provider **earnings view** reads from our `Payment`/ledger rows (the source of truth for what's owed), reconciled against Paystack transfer status via webhook (the source of truth for whether a payout settled).
 
-### 5.9 Payment entities
-Back-filled into §4: `Payment`, the connected-account fields on `ProviderProfile`, the Stripe-id fields on `ProviderSubscription` / `MembershipPlan` / `CustomerMembership` (including `ConnectedCustomerId` — the "same human, two Stripe customer records" wrinkle: a platform customer for pay-per-booking, a per-connected-account customer for each membership), and `ProcessedWebhookEvent`. Membership credit `Grant` entries are written on `invoice.paid`; `Expiry` on period rollover.
+### 5.8 Payment entities
+Back-filled into §4: `Payment` (Paystack `reference`, `transfer_code`, escrow/transfer status, `PlatformFeeAmount`, `CommissionPctSnapshot`), the `PaystackRecipientCode` + bank snapshot on `ProviderProfile`, the Paystack ids on `ProviderSubscription` / `MembershipPlan` / `CustomerMembership` (plan/subscription/subaccount codes), and `ProcessedWebhookEvent`. Membership credit `Grant` entries are written on the membership renewal event; `Expiry` on period rollover.
 
-### 5.10 Webhooks — two endpoints, two signing secrets
-The P2 discipline, Stripe-specific: **verify signature → return 200 immediately → process → dedupe on event id** (`ProcessedWebhookEvent`). Two endpoints because Connect separates platform events from connected-account events:
-- **Platform** (`/api/webhooks/stripe`): `account.updated`; provider-subscription `invoice.*` and `customer.subscription.*`.
-- **Connect** (`/api/webhooks/stripe/connect`): `payment_intent.succeeded`/`.canceled`/`.payment_failed`, `charge.refunded`, `charge.dispute.created`, `payout.paid`/`.failed`; membership `invoice.paid` (grant credits) / `invoice.payment_failed` (suspend entitlement) / `customer.subscription.updated`/`.deleted` that live on connected accounts.
-Connected-account events carry the account context, from which we resolve the provider (the P2 pattern).
+### 5.9 Webhooks — one endpoint, HMAC-verified
+The P2 discipline: **verify signature → return 200 immediately → process → dedupe** (`ProcessedWebhookEvent`). Paystack uses a **single** webhook URL for all events, signed as **HMAC-SHA512 of the raw body with the secret key** (`x-paystack-signature`):
+- `charge.success` — a booking collection (confirm booking, mark escrow held) or a membership renewal (grant credits).
+- `transfer.success` / `transfer.failed` / `transfer.reversed` — the release payout to a provider.
+- `refund.processed` — a cancellation refund.
+- provider-tier subscription events.
+Events carry a `reference`/`data` payload from which we resolve the booking or provider. Dedupe on a stable key (event type + reference/id).
+
+### 5.10 The scheduler still earns its place
+Two transitions fire on *time* (§6.5): **PendingApproval → Expired** (request lapses) and **Confirmed → Completed** (auto-**release** at slot-end if the provider never marks delivery). Without a timely release a delivered lesson goes unpaid — so Hangfire returns for per-booking delayed jobs (release at slot-end; expire at approval-window end) plus a periodic idempotent safety-net sweep.
 
 ### 5.11 Where the genuine difficulty sits
-**Easy-but-fiddly:** Express onboarding + `account.updated` gating. **Moderately hard:** destination charges with the hold lifecycle and the >5-day deferred-charge branch. **Genuinely hard:** the **customer membership on the connected account** (two-customer-records reconciliation, Prices-on-connected-account, idempotent credit grants tied to `invoice.paid`) and the **dispute/refund clawback** (transfer reversals, the platform-bears-it reality, partial-failure when the provider balance is empty). That hard 20% is 80% of the proof-point value.
+**Easy:** payout onboarding (a synchronous transfer recipient). **Moderately hard:** the escrow lifecycle in our ledger (collect → hold → release/transfer, idempotent against webhook retries) and refund reversal. **Genuinely hard:** the **customer membership via subaccount split** (settlement reconciliation, idempotent credit grants tied to the renewal event) and the **chargeback/refund reckoning** (platform-bears-it, partial recovery). That hard 20% is 80% of the proof-point value.
 
 ---
 
@@ -347,31 +350,31 @@ ALTER TABLE bookings ADD CONSTRAINT no_overlapping_active_bookings
 
 No two active bookings for the same provider can overlap — enforced at commit, so even concurrent transactions can't both win. Terminal states are excluded by the `WHERE`, freeing the slot the moment a request is declined or a booking cancelled. Gotchas (echoing P1's pgvector ordering): `btree_gist` must exist **before** the constraint, and EF Core can't model exclusion constraints — it goes in a raw `migrationBuilder.Sql(...)` migration. On violation, Npgsql throws `PostgresException` SQLSTATE **`23P01`** → caught and surfaced as a clean 409.
 
-**Layer 2 — the Redis ephemeral hold (UX/coordination):** a short-TTL key (`hold:{providerId}:{startUtc}`, ~5 min) reserves the slot at checkout start so a second customer is turned away *before* the Stripe round-trip, avoiding authorize-then-reject. Best-effort: if Redis is down or a hold races, the exclusion constraint still catches it. The correctness guarantee doesn't depend on the cache.
+**Layer 2 — the Redis ephemeral hold (UX/coordination):** a short-TTL key (`hold:{providerId}:{startUtc}`, ~5 min) reserves the slot at checkout start so a second customer is turned away *before* the Paystack round-trip, avoiding pay-then-reject. Best-effort: if Redis is down or a hold races, the exclusion constraint still catches it. The correctness guarantee doesn't depend on the cache.
 
-**The ordering is the engineering:** Redis hold → create the Stripe PaymentIntent (customer confirms, SCA) → on confirmation insert the booking row (the constraint is the final authority; on `23P01` → 409 + void hold) → release the Redis hold.
+**The ordering is the engineering:** Redis hold → initialize the Paystack transaction (customer pays) → on `charge.success` insert the booking row + mark escrow held (the constraint is the final authority; on `23P01` → 409 + refund) → release the Redis hold.
 
 ### 6.4 The booking state machine
 
 | From | Event (who) | To | Payment effect | Slot |
 |---|---|---|---|---|
-| — | book, instant mode (customer) | **Confirmed** | authorize hold (or SetupIntent if >window) | claimed |
-| — | book, request mode (customer) | **PendingApproval** | authorize hold / SetupIntent | claimed |
-| PendingApproval | approve (provider) | **Confirmed** | hold stands | held |
-| PendingApproval | decline (provider) | **Declined** | void hold | released |
-| PendingApproval | window lapses (timer) | **Expired** | void hold | released |
-| Confirmed | mark delivered (provider) / slot-end (timer) | **Completed** | capture hold / confirm deferred charge | — |
-| Confirmed | cancel ≥24h (either) | **Cancelled** | void if uncaptured; else refund + `reverse_transfer` | released |
-| Confirmed | cancel <24h (either) | **Cancelled** | capture as normal (no refund) | released |
+| — | book, instant mode (customer) | **Confirmed** | collect → escrow held | claimed |
+| — | book, request mode (customer) | **PendingApproval** | collect → escrow held | claimed |
+| PendingApproval | approve (provider) | **Confirmed** | escrow stands | held |
+| PendingApproval | decline (provider) | **Declined** | refund | released |
+| PendingApproval | window lapses (timer) | **Expired** | refund | released |
+| Confirmed | mark delivered (provider) / slot-end (timer) | **Completed** | **release**: Transfer to provider | — |
+| Confirmed | cancel ≥24h (either) | **Cancelled** | refund (escrow reversed) | released |
+| Confirmed | cancel <24h (either) | **Cancelled** | release as normal (no refund) | released |
 | Completed | review (customer) | *(review created)* | — | — |
 
-Membership-credit bookings follow the same lifecycle with no Stripe path; cancellation writes a compensating credit `Grant` (or not, per the 24h rule).
+Membership-credit bookings follow the same lifecycle with no money path; cancellation writes a compensating credit `Grant` (or not, per the 24h rule).
 
 ### 6.5 P3 needs a scheduler — the return of Hangfire
-Two transitions fire on *time*: **PendingApproval → Expired** and **Confirmed → Completed** (auto-capture at slot end if the provider never marks delivery). The second is why a scheduler is required: Stripe doesn't auto-capture — an uncaptured hold is **cancelled** at `capture_before`, not captured — so without a timely capture, a delivered lesson goes unpaid. So **P1 needed no scheduler, P2 used Hangfire, P3 brings Hangfire back** — for capture-timing and request-expiry rather than P2's reports/polling. Reuse the proven P2 setup: **Hangfire in-process, `Hangfire.PostgreSql` on Neon, GitHub Actions heartbeat keeping it warm.** Mechanism: **per-booking delayed jobs** (capture at slot-end; expire at approval-window end) + a **periodic idempotent safety-net sweep**. The approval window is set shorter than the hold window so requests resolve well before `capture_before`.
+Two transitions fire on *time*: **PendingApproval → Expired** and **Confirmed → Completed** (auto-**release** at slot end if the provider never marks delivery). The second is why a scheduler is required: escrow funds sit with the platform until we transfer them, so without a timely release a delivered lesson goes unpaid (and a request left un-actioned should expire and refund, not linger). So **P1 needed no scheduler, P2 used Hangfire, P3 brings Hangfire back** — for release-timing and request-expiry rather than P2's reports/polling. Reuse the proven P2 setup: **Hangfire in-process, `Hangfire.PostgreSql` on Neon, GitHub Actions heartbeat keeping it warm.** Mechanism: **per-booking delayed jobs** (release at slot-end; expire at approval-window end) + a **periodic idempotent safety-net sweep**.
 
 ### 6.6 Timezone & DST correctness
-Rules live in the provider's IANA timezone; slots are resolved to concrete instants **in that zone first, then converted to UTC** for storage, the constraint, and the Stripe hold — which makes DST correct (a wall-clock rule near a DST boundary lands on the right UTC instant). Customers see slots in their own timezone; the provider's zone is the source of truth.
+Rules live in the provider's IANA timezone; slots are resolved to concrete instants **in that zone first, then converted to UTC** for storage, the constraint, and the payment reference — which makes DST correct (a wall-clock rule near a DST boundary lands on the right UTC instant). Customers see slots in their own timezone; the provider's zone is the source of truth.
 
 ### 6.7 Edge cases & knobs
 Blackouts remove slots; extra-window exceptions add them. Editing availability never disturbs existing bookings (they snapshot their own times); only future free slots shift. Min-lead-time and max-horizon are the bounding knobs (`PlatformSettings` globals in v1). An inter-booking buffer is a clean later add, deliberately out of v1.
@@ -396,9 +399,9 @@ SvelteKit deployed via `adapter-cloudflare` runs its server hooks as Pages Funct
 Roles are claims derived at login from domain state (decision 1): Customer always; Provider iff a `ProviderProfile` exists; Admin iff `IsPlatformAdmin`. Then:
 - **Anonymous read** — discovery GETs unauthenticated; CORS allows the Pages origin.
 - **Customer** — `[Authorize]`; queries scope to `CustomerUserId` from the token. Reviews require an owned, completed booking.
-- **Provider** — `[Authorize]` + Provider claim + **ownership** via ASP.NET Core **resource-based authorization**; plus the **onboarding gate** (no listing/receiving until `charges_enabled && payouts_enabled`).
+- **Provider** — `[Authorize]` + Provider claim + **ownership** via ASP.NET Core **resource-based authorization**; plus the **payout-ready gate** (no listing/receiving until a Paystack recipient exists).
 - **Admin** — `[Authorize(Policy="PlatformAdmin")]`; cross-cutting.
-- **Webhooks** — no JWT; Stripe signature verification is the auth.
+- **Webhooks** — no JWT; Paystack HMAC-SHA512 signature verification is the auth.
 
 The dual-role model makes authorization **action-scoped, not session-scoped**: the same token carries both Customer and Provider claims; the endpoint decides which scoping applies, so a tutor books another tutor's lesson with the same login.
 
@@ -438,7 +441,7 @@ The clear-cut case: provider profile photos (`ProviderProfile.PhotoKey`) can't l
 
 ## 9. API surface by domain
 
-Minimal APIs with `MapGroup` per domain, `ProblemDetails`, FluentValidation, offset+limit pagination. **The client never sends its own user/provider id — both derived from the token server-side.** Posture legend: **[Pub]** anonymous · **[Cust]** customer · **[Prov]** provider claim + ownership (+ onboarding gate where noted) · **[Adm]** admin · **[Hook]** Stripe-signature-verified.
+Minimal APIs with `MapGroup` per domain, `ProblemDetails`, FluentValidation, offset+limit pagination. **The client never sends its own user/provider id — both derived from the token server-side.** Posture legend: **[Pub]** anonymous · **[Cust]** customer · **[Prov]** provider claim + ownership (+ payout-ready gate where noted) · **[Adm]** admin · **[Hook]** Paystack-signature-verified.
 
 **Auth & session**
 - `POST /api/auth/magic/request` **[Pub]** · `POST /api/auth/magic/verify` **[Pub]**
@@ -446,8 +449,9 @@ Minimal APIs with `MapGroup` per domain, `ProblemDetails`, FluentValidation, off
 - `POST /api/auth/demo-login` **[Pub]** — seeded persona session (customer / provider / admin door)
 
 **Provider onboarding & profile**
-- `POST /api/provider/onboard` **[Cust→Prov]** · `POST /api/provider/onboard/refresh` **[Prov]** · `GET /api/provider/onboard/status` **[Prov]**
-- `GET/PUT /api/provider/me` **[Prov]** · `POST /api/provider/me/photo/presign` **[Prov]** → client uploads direct → `PUT /api/provider/me` sets `PhotoKey`
+- `GET /api/provider/banks` **[auth]** — SA bank list for the payout form · `POST /api/provider/payout-account` **[Cust→Prov]** — bank details → (optional validate) → **create transfer recipient** (creates the `ProviderProfile` on first call) · `GET /api/provider/payout-account` **[Prov]** — payout status
+- `GET /api/provider/onboard/status` **[Prov]** — payout-ready + profile-complete rollup
+- `GET/PUT /api/provider/me` **[Prov]** · `POST /api/provider/me/photo/presign` **[Prov]** → client uploads direct → `PUT /api/provider/me` sets `PhotoKey` *(photo deferred to the R2 chunk)*
 
 **Discovery (public)**
 - `GET /api/providers` **[Pub]** · `GET /api/providers/{id}` **[Pub]** · `GET /api/providers/{id}/services` **[Pub]** · `GET /api/services/{id}` **[Pub]**
@@ -455,14 +459,14 @@ Minimal APIs with `MapGroup` per domain, `ProblemDetails`, FluentValidation, off
 - `GET /api/providers/{id}/membership-plans` **[Pub]** · `GET /api/providers/{id}/reviews` **[Pub]**
 
 **Services, availability & plans (provider-owned)**
-- `GET/POST /api/provider/services` **[Prov]** (create gated on `charges_enabled`) · `PUT/DELETE /api/provider/services/{id}` **[Prov+owner]** (soft delete)
+- `GET/POST /api/provider/services` **[Prov]** (create gated on **payout-ready**) · `PUT/DELETE /api/provider/services/{id}` **[Prov+owner]** (soft delete)
 - `GET/POST /api/provider/availability/rules` · `PUT/DELETE …/rules/{id}` **[Prov+owner]**
 - `GET/POST /api/provider/availability/exceptions` · `DELETE …/exceptions/{id}` **[Prov+owner]**
-- `GET/POST /api/provider/membership-plans` **[Prov]** (creates Stripe Product/Price on the connected account) · `PUT/DELETE …/{id}` **[Prov+owner]**
+- `GET/POST /api/provider/membership-plans` **[Prov]** (creates a Paystack Plan + split subaccount) · `PUT/DELETE …/{id}` **[Prov+owner]**
 
 **Booking & payment (customer)** — reserve → pay → commit (§6.3)
-- `POST /api/bookings` **[Cust]** — reserve: Redis hold + free-check → create manual-capture PaymentIntent / DeferredCharge SetupIntent / redeem credit → `{ bookingDraftId, clientSecret?, paymentMode }`
-- `POST /api/bookings/{id}/confirm` **[Cust]** — after SCA, commit the row (constraint authoritative; `23P01` → 409 + void)
+- `POST /api/bookings` **[Cust]** — reserve: Redis hold + free-check → **initialize Paystack transaction** / redeem credit → `{ bookingDraftId, authorizationUrl?, reference?, paymentMode }`
+- `POST /api/bookings/{id}/confirm` **[Cust]** — after payment, commit the row (constraint authoritative; `23P01` → 409 + refund). Also driven by the `charge.success` webhook.
 - `GET /api/bookings` · `GET /api/bookings/{id}` **[Cust+owner]** · `POST /api/bookings/{id}/cancel` **[Cust]**
 
 **Provider booking management**
@@ -476,14 +480,14 @@ Minimal APIs with `MapGroup` per domain, `ProblemDetails`, FluentValidation, off
 - Customer membership: `POST /api/memberships/checkout` **[Cust]** · `GET /api/memberships` **[Cust]** · `POST /api/memberships/{id}/cancel` **[Cust]**
 
 **Dashboards & earnings**
-- `GET /api/customer/summary` **[Cust]** · `GET /api/provider/summary` **[Prov]** · `GET /api/provider/earnings` **[Prov]** (reads Stripe)
+- `GET /api/customer/summary` **[Cust]** · `GET /api/provider/summary` **[Prov]** · `GET /api/provider/earnings` **[Prov]** (from the ledger, reconciled with Paystack transfer status)
 
 **Admin / platform**
 - `GET /api/admin/metrics` **[Adm]** · `GET /api/admin/providers` · `POST …/{id}/suspend` **[Adm]** · `GET /api/admin/services` · `…/suspend` **[Adm]**
 - `GET /api/admin/reviews` · `POST …/{id}/hide` **[Adm]** · `GET /api/admin/bookings` **[Adm]** · `GET /api/admin/disputes` **[Adm]** · `GET/PUT /api/admin/settings` **[Adm]**
 
 **Webhooks & ops**
-- `POST /api/webhooks/stripe` **[Hook]** (platform events) · `POST /api/webhooks/stripe/connect` **[Hook]** (connected-account events)
+- `POST /api/webhooks/paystack` **[Hook]** (single endpoint — `charge.success`, `transfer.*`, `refund.processed`, subscription events; HMAC-SHA512)
 - `GET /health` **[Pub]** · `/hangfire` **[Adm]** (secured)
 
 ---
@@ -497,28 +501,28 @@ No custom domain, but the §7.4 BFF means the browser never talks to the API cro
 - **API + in-process Hangfire** → **Render** free web service
 - **Database + Hangfire storage** → **Neon Postgres** (with `btree_gist`)
 - **Slot-holds** → **Upstash Redis** · **Images** → **Cloudflare R2** · **Email** → **Resend**
-- **Payments** → **Stripe** (test mode, US platform, USD) · **Heartbeat** → **GitHub Actions** → `/health`
-- **Secrets** → Render env vars (API) + Pages env vars (BFF); `dotnet user-secrets` + Stripe CLI locally
+- **Payments** → **Paystack** (South Africa, ZAR; live-capable, demoed in test mode) · **Heartbeat** → **GitHub Actions** → `/health`
+- **Secrets** → Render env vars (API) + Pages env vars (BFF); `dotnet user-secrets` locally
 
 ### Order
-1. **Pin the API URL** — Stripe webhook endpoints + onboarding return/refresh URLs depend on it.
+1. **Pin the API URL** — the Paystack webhook endpoint depends on it.
 2. **Neon** — connection string, `CREATE EXTENSION btree_gist`, initial migration including the exclusion constraint (raw SQL).
-3. **Stripe** — account, test mode, complete the Connect **platform profile**, enable Express + branding; create the **two webhook endpoints** + capture **both signing secrets**; test API keys.
+3. **Paystack** — account (individual/Starter, South Africa), test keys (`sk_test_`/`pk_test_`); register the **single webhook URL** (`/api/webhooks/paystack`) in the dashboard (signed with the secret key). Live activation (ID + bank letter) only when going live.
 4. **Upstash + R2** — create the Redis db and R2 bucket; **set R2 bucket CORS to the Pages origin**; capture credentials.
-5. **API → Render** — Dockerfile (.NET 10), env vars (Neon conn in Npgsql key-value form, Stripe keys + both secrets, Upstash, R2, Resend, JWT key, US/USD config), **forwarded-headers first**, **CORS for the Pages origin in all environments**, migrate-on-startup, secured `/hangfire`.
+5. **API → Render** — Dockerfile (.NET 10), env vars (Neon conn in Npgsql key-value form, Paystack keys + webhook secret, Upstash, R2, Resend, JWT key, ZAR config), **forwarded-headers first**, **CORS for the Pages origin in all environments**, migrate-on-startup, secured `/hangfire`.
 6. **Frontend → Cloudflare Pages** — `adapter-cloudflare`; Pages env (API base URL, BFF cookie-signing secret).
 7. **Heartbeat** — GitHub Actions cron → `/health` every ~10–12 min (keeps Render warm, Neon unsuspended, Hangfire firing, demo instant).
-8. **Register/verify webhooks** — Stripe CLI locally first, then live test events at the deployed endpoints.
-9. **Seed demo** — tutors, availability, completed bookings + reviews, a pending request, pre-onboarded test connected accounts, admin persona.
+8. **Register/verify the webhook** — set the Paystack dashboard webhook URL to the deployed `/api/webhooks/paystack`; verify with a test event.
+9. **Seed demo** — tutors, availability, completed bookings + reviews, a pending request, pre-set test payout recipients, admin persona.
 
 Both Render and Pages auto-deploy on push to `main`.
 
 ### Gotchas
 **Carried over:** forwarded-headers first (HTTPS scheme + real client IP, .NET 10 `KnownIPNetworks`); CORS in all environments (P1's bug); Npgsql key-value connection string; Dockerfile for .NET 10 with workstation GC and `ASPNETCORE_URLS` → `$PORT`; migrate-on-startup; Neon autosuspend handled by the heartbeat; non-fatal demo seeder.
 
-**New to P3:** two Stripe webhook secrets; `btree_gist` before the exclusion constraint; R2 bucket CORS for direct uploads; BFF env on Pages (API URL + cookie secret); **Hangfire-in-process reprise** (the capture jobs are correctness-critical — a cold instance that misses a capture window costs real test money); the Connect platform profile + per-country onboarding toggle.
+**New to P3:** the Paystack webhook secret (HMAC-SHA512 over the raw body); `btree_gist` before the exclusion constraint; R2 bucket CORS for direct uploads; BFF env on Pages (API URL + cookie secret); **Hangfire-in-process reprise** (the escrow-release jobs are correctness-critical — a cold instance that misses a release window leaves a delivered lesson unpaid); ZAR minor-unit (cents) amounts end-to-end.
 
-**Honest divergence:** P1/P2 persisted Data Protection keys to Neon because they encrypted stored secrets. **P3 stores no per-user secret needing Data Protection** (Stripe holds connected-account auth; magic-link tokens are hashed; the BFF session is encrypted on the Pages side), so the persisted-key-ring gotcha likely doesn't bite — flagged rather than cargo-culted; add it only if a Data Protection use creeps in.
+**Honest divergence:** P1/P2 persisted Data Protection keys to Neon because they encrypted stored secrets. **P3 stores no per-user secret needing Data Protection** (Paystack holds the payout details; magic-link tokens are hashed; the BFF session is encrypted on the Pages side), so the persisted-key-ring gotcha likely doesn't bite — flagged rather than cargo-culted; add it only if a Data Protection use creeps in.
 
 ---
 
@@ -526,24 +530,24 @@ Both Render and Pages auto-deploy on push to `main`.
 
 A product page with technical depth below the fold; the hero leads with the proof point — a working marketplace that takes a payment, splits it, and pays a provider out.
 
-**Structure:** title + pitch + badges · **hero (three doors + GIF)** — book & pay as a customer / run a provider dashboard / operate the platform as admin · what it does (+ three example flows) · screenshots (search, availability calendar, booking-and-pay, provider earnings, admin metrics/fee config) · how it works (the money-flow diagram from §5.5 + the reserve→pay→commit diagram + stack table) · tech stack · **notable engineering decisions** · scope (in/out, honest) · run it locally (Stripe test-mode + Stripe CLI setup) · project structure (eight domains) · about/author · license.
+**Structure:** title + pitch + badges · **hero (three doors + GIF)** — book & pay as a customer / run a provider dashboard / operate the platform as admin · what it does (+ three example flows) · screenshots (search, availability calendar, booking-and-pay, provider earnings, admin metrics/fee config) · how it works (the escrow money-flow diagram from §5.2 + the reserve→pay→commit diagram + stack table) · tech stack · **notable engineering decisions** · scope (in/out, honest) · run it locally (Paystack test-mode setup) · project structure (eight domains) · about/author · license.
 
-**Notable decisions section** (what a reviewer reads for): the exclusion-constraint double-booking guarantee · the auth-and-capture hold lifecycle + the >5-day deferred-charge branch · the **customer-membership-on-connected-account** (the genuinely hard Stripe combination) · the **dispute-liability reckoning** · magic-link + the BFF that sidesteps cross-site cookies · the honest tool accounting (Redis one job, four it doesn't; R2 clean) · the test-mode / SA-via-Paystack note.
+**Notable decisions section** (what a reviewer reads for): the exclusion-constraint double-booking guarantee · the **escrow money-state-machine held in our own domain** (collect → hold → release, because the rail has no auth-hold) · the **customer-membership-via-subaccount-split** (the genuinely hard combination) · the **chargeback-liability reckoning** · magic-link + the BFF that sidesteps cross-site cookies · the honest tool accounting (Redis one job, four it doesn't; R2 clean) · the **Stripe→Paystack pivot** (why SA can't onboard Stripe, and why domain-owned escrow is the stronger answer).
 
 **Demo script / seed spec (doubles as the GIF and seed data):**
-- **Door 1 — Customer:** browse tutors → open a tutor → availability calendar → pick a slot → pay with a Stripe test card (the hold) → **Confirmed** → subscribe to a membership → book a second lesson **redeeming a credit** → cancel a booking, watch the void/refund.
-- **Door 2 — Provider:** a seeded tutor's dashboard → earnings (from Stripe) → availability editor → **a pending request to approve** → mark a delivered lesson complete (**watch the capture, earnings tick up**) → the Pro-tier commission subscription.
+- **Door 1 — Customer:** browse tutors → open a tutor → availability calendar → pick a slot → pay with a Paystack test card → **Confirmed** (escrow held) → subscribe to a membership → book a second lesson **redeeming a credit** → cancel a booking, watch the refund.
+- **Door 2 — Provider:** a seeded tutor's dashboard → earnings → availability editor → **a pending request to approve** → mark a delivered lesson complete (**watch the escrow release / Transfer, earnings tick up**) → the Pro-tier commission subscription.
 - **Door 3 — Admin:** marketplace metrics (GMV, fee revenue) → moderation → fee/tier config → a surfaced dispute.
 
-**The GIF** is the money story in one loop: browse → pick slot → pay (test card) → **Confirmed** → provider marks delivered → **Captured** → earnings increment.
+**The GIF** is the money story in one loop: browse → pick slot → pay (test card) → **Confirmed** (held) → provider marks delivered → **Released** (Transfer) → earnings increment.
 
-**Seed:** tutors (Maths, guitar, Angular mentoring) with USD pricing, availability rules, pre-onboarded test connected accounts, a couple of completed bookings with reviews, one active membership with credits, one pending request, an admin persona.
+**Seed:** tutors (Maths, guitar, Angular mentoring) with ZAR pricing, availability rules, pre-set test payout recipients, a couple of completed bookings with reviews, one active membership with credits, one pending request, an admin persona.
 
 **"What this proves":**
-- **Stripe Connect** (Express, destination charges + application fee, payouts) → *"I'll build the marketplace that takes payment, splits it, and pays your sellers out."* (headline)
-- **Two subscription surfaces** (membership-on-connected-account + provider commission tiers) → *"recurring billing layered on a marketplace — the hard Stripe combination."*
+- **Marketplace escrow on Paystack** (collect → hold → Transfer on delivery, split, payouts) → *"I'll build the marketplace that takes payment, holds it, and pays your sellers out on delivery."* (headline)
+- **Two subscription surfaces** (customer membership via subaccount split + provider commission tiers) → *"recurring billing layered on a marketplace — the hard combination."*
 - **Exclusion-constraint booking** → *"two customers will never get the same slot — guaranteed by the database, not hoped for in code."*
-- **Hold lifecycle + dispute liability** → *"I handle the money lifecycle and who's liable, not just the happy-path charge."*
+- **Escrow lifecycle + chargeback liability** → *"I handle the money lifecycle and who's liable, not just the happy-path charge."*
 - **Three-actor domain + role-based authz** → *"I model two-sided marketplaces correctly."*
 - **Magic-link + BFF** → *"passwordless, secure sessions without cross-site-cookie fragility."*
 - **Honest tool selection** → *"I reach for the right tool — and I know when not to."*
@@ -553,6 +557,6 @@ A product page with technical depth below the fold; the hero leads with the proo
 
 ## 12. Tech stack summary
 
-**Frontend:** SvelteKit (+ a thin BFF via `adapter-cloudflare` Pages Functions). **Backend:** ASP.NET Core (.NET 10), EF Core, Minimal APIs, **Hangfire in-process**. **Database:** Neon Postgres (+ `btree_gist` for the exclusion constraint, + `Hangfire.PostgreSql`). **Auth:** ASP.NET Core Identity (passwordless magic link) + JWT, held in a same-origin BFF session. **Payments:** Stripe Connect — Express onboarding, destination charges + application fee, and two subscription surfaces (provider commission tier via platform Billing; customer membership on the connected account with `application_fee_percent`); test mode, US platform, USD. **Coordination:** Upstash Redis (the slot-hold). **Object storage:** Cloudflare R2 (images, presigned direct upload). **Email:** Resend. **Hosting:** Cloudflare Pages (frontend + BFF) · Render free web service (API + Hangfire). **Ops:** GitHub Actions heartbeat.
+**Frontend:** SvelteKit (+ a thin BFF via `adapter-cloudflare` Pages Functions). **Backend:** ASP.NET Core (.NET 10), EF Core, Minimal APIs, **Hangfire in-process**. **Database:** Neon Postgres (+ `btree_gist` for the exclusion constraint, + `Hangfire.PostgreSql`). **Auth:** ASP.NET Core Identity (passwordless magic link) + JWT, held in a same-origin BFF session. **Payments:** **Paystack** (South Africa, ZAR) via a hand-rolled typed `PaystackClient` — collect-to-platform + **escrow held in our own ledger** + **Transfer on delivery**, plus two subscription surfaces (provider commission tier via Paystack Plans; customer membership via subaccount split); one HMAC-SHA512 webhook; live-capable, demoed in test mode. **Coordination:** Upstash Redis (the slot-hold). **Object storage:** Cloudflare R2 (images, presigned direct upload). **Email:** Resend. **Hosting:** Cloudflare Pages (frontend + BFF) · Render free web service (API + Hangfire). **Ops:** GitHub Actions heartbeat.
 
-**Deliberate contrasts with P1/P2:** **Hangfire is back** (P1 had none — here payment-capture timing makes it correctness-critical); **no multi-tenant isolation** (role-based ownership in a single shared marketplace, the opposite of P1's tenant walls); a **public anonymous read surface** (neither P1 nor P2 had one); and a **third distinct auth model** (passwordless + BFF). Each contrast signals a tool chosen for the problem, not by habit.
+**Deliberate contrasts with P1/P2:** **Hangfire is back** (P1 had none — here escrow-release timing makes it correctness-critical); **no multi-tenant isolation** (role-based ownership in a single shared marketplace, the opposite of P1's tenant walls); a **public anonymous read surface** (neither P1 nor P2 had one); and a **third distinct auth model** (passwordless + BFF). Each contrast signals a tool chosen for the problem, not by habit.

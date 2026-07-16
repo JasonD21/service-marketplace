@@ -769,9 +769,29 @@ namespace ServiceMarketplace.Api.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
+                    b.Property<string>("AccountName")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("account_name");
+
+                    b.Property<string>("AccountNumberLast4")
+                        .HasMaxLength(4)
+                        .HasColumnType("character varying(4)")
+                        .HasColumnName("account_number_last4");
+
                     b.Property<double>("AvgRating")
                         .HasColumnType("double precision")
                         .HasColumnName("avg_rating");
+
+                    b.Property<string>("BankCode")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("bank_code");
+
+                    b.Property<string>("BankName")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("bank_name");
 
                     b.Property<string>("Bio")
                         .HasColumnType("text")
@@ -781,10 +801,6 @@ namespace ServiceMarketplace.Api.Infrastructure.Persistence.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)")
                         .HasColumnName("category");
-
-                    b.Property<bool>("ChargesEnabled")
-                        .HasColumnType("boolean")
-                        .HasColumnName("charges_enabled");
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
@@ -806,9 +822,10 @@ namespace ServiceMarketplace.Api.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(200)")
                         .HasColumnName("location");
 
-                    b.Property<bool>("PayoutsEnabled")
-                        .HasColumnType("boolean")
-                        .HasColumnName("payouts_enabled");
+                    b.Property<string>("PaystackRecipientCode")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("paystack_recipient_code");
 
                     b.Property<string>("PhotoKey")
                         .HasColumnType("text")
@@ -822,10 +839,6 @@ namespace ServiceMarketplace.Api.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("text")
                         .HasColumnName("status");
-
-                    b.Property<string>("StripeConnectedAccountId")
-                        .HasColumnType("text")
-                        .HasColumnName("stripe_connected_account_id");
 
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("timestamp with time zone")
