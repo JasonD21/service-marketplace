@@ -8,11 +8,14 @@ using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Resend;
+using ServiceMarketplace.Api.Availability;
+using ServiceMarketplace.Api.Catalog;
 using ServiceMarketplace.Api.Identity;
 using ServiceMarketplace.Api.Infrastructure.Auth;
 using ServiceMarketplace.Api.Infrastructure.Email;
 using ServiceMarketplace.Api.Infrastructure.Paystack;
 using ServiceMarketplace.Api.Infrastructure.Persistence;
+using ServiceMarketplace.Api.Platform;
 using ServiceMarketplace.Api.Providers;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -156,14 +159,28 @@ builder.Services.AddHttpClient<PaystackClient>(client =>
 
 // Providers domain (payout onboarding + profile).
 builder.Services.AddScoped<ProviderService>();
+// Catalog domain (provider services).
+builder.Services.AddScoped<CatalogService>();
+// Availability domain (recurring rules + date exceptions).
+builder.Services.AddScoped<AvailabilityService>();
+// Public discovery (browse/search, provider + service detail, availability).
+builder.Services.AddScoped<DiscoveryService>();
 
 var app = builder.Build();
 
 // Migrate-on-startup — safe on the single Render instance (deployment gotcha). Applies any
-// pending migrations, including the btree_gist extension + exclusion constraint.
+// pending migrations, including the btree_gist extension + exclusion constraint. Also ensures the
+// PlatformSettings singleton exists (required for slot lead-time/horizon bounds; the full demo
+// seed is Chunk 13).
 using (var scope = app.Services.CreateScope())
 {
-    scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.Migrate();
+    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    db.Database.Migrate();
+    if (!db.PlatformSettings.Any())
+    {
+        db.PlatformSettings.Add(new PlatformSettings());
+        db.SaveChanges();
+    }
 }
 
 app.UseForwardedHeaders();   // MUST be first
@@ -178,5 +195,8 @@ app.UseAuthorization();
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 app.MapAuthEndpoints();
 app.MapProviderEndpoints();
+app.MapCatalogEndpoints();
+app.MapAvailabilityEndpoints();
+app.MapDiscoveryEndpoints();
 
 app.Run();

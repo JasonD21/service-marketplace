@@ -379,6 +379,17 @@ Rules live in the provider's IANA timezone; slots are resolved to concrete insta
 ### 6.7 Edge cases & knobs
 Blackouts remove slots; extra-window exceptions add them. Editing availability never disturbs existing bookings (they snapshot their own times); only future free slots shift. Min-lead-time and max-horizon are the bounding knobs (`PlatformSettings` globals in v1). An inter-booking buffer is a clean later add, deliberately out of v1.
 
+### Chunk 5 as-built refinements (catalog, availability & discovery)
+
+Implemented in Chunk 5:
+- **Slot generator** (`Availability/SlotGenerator.cs`) is a pure, deterministic function over rules + exceptions − active bookings, using **NodaTime** (tzdb) for DST-correct wall-clock→UTC — `AtLeniently` resolves skipped/ambiguous local times rather than throwing. Windows resolve to UTC intervals and tile from the window start into service-duration slots; slots too soon (min-lead), past the horizon, or overlapping a blackout/booking are dropped; results are deduped + sorted. Exceptions carry no timezone of their own, so they resolve in the provider's zone (taken from the rules). Slots are emitted as UTC; clients render them in the visitor's zone.
+- **Catalog** (`CatalogService`): provider service CRUD, **create gated on payout-ready** (a reusable `Common/ProviderWriteGate`: NotProvider→404, NotPayoutReady→403), soft-delete via `IsActive`; public `GET /api/services/{id}` (active only). Edits/deletes are owner-scoped (non-owned id → 404, no existence leak).
+- **Availability CRUD** (`AvailabilityService`): weekly rules + date exceptions, owner-scoped, hard-delete; IANA timezone validated against the same tzdb the generator uses (`Availability/TimeZones.cs`).
+- **Discovery** (`DiscoveryService`): anonymous browse/search (category + name ILIKE, offset/limit `Common/PagedResult`), showing only `Active` providers with ≥1 active service; provider + service detail; the public `GET /api/providers/{id}/availability?serviceId&from&to`.
+- **Currency**: the pre-Paystack `USD` defaults on `Service`/`Booking`/`PlatformSettings` were corrected to **ZAR**, and the `PlatformSettings` singleton is now seeded on startup (required for the slot lead-time/horizon bounds; the full demo seed is Chunk 13).
+- **JSON**: a global `JsonStringEnumConverter` — enums serialize and bind as names (`"Instant"`/`"Request"`) across the API. Frontend internal links use SvelteKit `resolve()`; query-only pagination on the root route is the one documented exception.
+- Package: **NodaTime 3.3.3**.
+
 ---
 
 ## 7. Auth — magic link + JWT — and the role/authorization model

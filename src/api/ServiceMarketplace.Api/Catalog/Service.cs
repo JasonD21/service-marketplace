@@ -23,7 +23,7 @@ public class Service : IUpdatable
 
     public decimal Price { get; set; }
 
-    public string Currency { get; set; } = "USD";
+    public string Currency { get; set; } = "ZAR";
 
     /// <summary>Per-service; seeded from the provider's default at creation time.</summary>
     public BookingMode BookingMode { get; set; } = BookingMode.Instant;

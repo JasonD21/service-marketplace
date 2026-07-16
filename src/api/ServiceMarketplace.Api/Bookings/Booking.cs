@@ -32,7 +32,7 @@ public class Booking
     /// <summary>Snapshot of the service price at reservation time.</summary>
     public decimal PriceSnapshot { get; set; }
 
-    public string Currency { get; set; } = "USD";
+    public string Currency { get; set; } = "ZAR";
 
     public string? CancellationReason { get; set; }
 

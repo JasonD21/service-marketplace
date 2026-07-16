@@ -15,9 +15,9 @@ public class PlatformSettings : IUpdatable
 
     public decimal ProCommissionPct { get; set; } = 10m;
 
-    public decimal ProPlanMonthlyPrice { get; set; } = 29m;
+    public decimal ProPlanMonthlyPrice { get; set; } = 299m;
 
-    public string Currency { get; set; } = "USD";
+    public string Currency { get; set; } = "ZAR";
 
     public int CancellationWindowHours { get; set; } = 24;
 
