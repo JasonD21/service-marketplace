@@ -390,6 +390,18 @@ Implemented in Chunk 5:
 - **JSON**: a global `JsonStringEnumConverter` — enums serialize and bind as names (`"Instant"`/`"Request"`) across the API. Frontend internal links use SvelteKit `resolve()`; query-only pagination on the root route is the one documented exception.
 - Package: **NodaTime 3.3.3**.
 
+### Chunk 6 as-built refinements (booking mechanics, money stubbed)
+
+Implemented in Chunk 6; Chunk 7 swaps the money stub for Paystack collect→hold→release on this skeleton:
+- **Create** (`Bookings/BookingService`): the requested `startUtc` is **re-validated against the live §6.2 generator** (±1 day around the UTC date to cover provider-zone boundaries) — the client's instant is only trusted for exact membership. Insert commits directly (no charge yet); a **`23P01` from the exclusion constraint surfaces as 409** "slot no longer available", same as a stale-slot mismatch. Instant → `Confirmed`; Request → `PendingApproval`. Price/mode/currency snapshotted; `PaymentMode=PerBooking` with **no `Payment` row** until Chunk 7. Bookable only from an Active, **payout-ready** provider; booking your own service is rejected.
+- **Booking note**: `Booking.CustomerNote` (≤500 chars) — the §3 stand-in for chat, collected at booking and shown to the provider.
+- **Customer surface** (`/api/bookings`): create, list (newest first), get, cancel — owner-scoped (non-owned id → 404). Cancel allowed from PendingApproval/Confirmed before start; the response's `refundEligible` flag (start − now ≥ `CancellationWindowHours`) drives the Chunk 7 refund and is informational meanwhile.
+- **Provider surface** (`/api/provider/bookings`): list with `filter=pending|upcoming|past`, and guarded transitions — approve/decline from `PendingApproval`, complete from `Confirmed`, cancel from either before start. **Invalid transitions → 409**, never silent mutation.
+- **Hangfire is in** (§6.5): in-process server + `Hangfire.PostgreSql` on Neon (`hangfire` schema, auto-created). Per-booking delayed jobs scheduled at create — **request expiry** at `min(now + RequestApprovalWindowHours, StartUtc)` and **auto-complete at `EndUtc`** (where the escrow release attaches in Chunk 7) — plus a **10-minute idempotent safety-net sweep** (`booking-sweep`). Every job re-checks state before acting. `/hangfire` dashboard is mapped with `RequireAuthorization("PlatformAdmin")` (JWT bearer). Verified live: an expired request flipped `PendingApproval → Expired` via the scheduled job and its slot returned to availability.
+- **New knob**: `PlatformSettings.RequestApprovalWindowHours` (default 24; migration backfills the existing singleton — a column default of 0 would expire requests instantly).
+- **Frontend**: provider-detail slots are bookable buttons (signed-out → links to `/auth`) with a booking sheet (note + mode-aware CTA) and Confirmed/Request-sent success states; `/account` is **My bookings** (status badges, policy-aware cancel); the dashboard gains a **Bookings** tab (pending approve/decline, upcoming complete/cancel, history).
+- Packages: **Hangfire.AspNetCore 1.8.24**, **Hangfire.PostgreSql 1.21.1**.
+
 ---
 
 ## 7. Auth — magic link + JWT — and the role/authorization model

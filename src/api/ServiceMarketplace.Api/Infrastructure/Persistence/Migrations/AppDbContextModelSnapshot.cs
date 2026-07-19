@@ -227,6 +227,11 @@ namespace ServiceMarketplace.Api.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(3)")
                         .HasColumnName("currency");
 
+                    b.Property<string>("CustomerNote")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("customer_note");
+
                     b.Property<Guid>("CustomerUserId")
                         .HasColumnType("uuid")
                         .HasColumnName("customer_user_id");
@@ -728,6 +733,10 @@ namespace ServiceMarketplace.Api.Infrastructure.Persistence.Migrations
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)")
                         .HasColumnName("pro_plan_monthly_price");
+
+                    b.Property<int>("RequestApprovalWindowHours")
+                        .HasColumnType("integer")
+                        .HasColumnName("request_approval_window_hours");
 
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("timestamp with time zone")

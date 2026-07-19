@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
-	import { resolve } from '$app/paths';
+	import DashboardNav from '$lib/components/DashboardNav.svelte';
 
 	type Service = {
 		id: string;
@@ -23,15 +23,7 @@
 		'mt-1 w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-500/30';
 </script>
 
-<nav class="mb-6 flex gap-4 border-b border-line text-sm">
-	<a href={resolve('/dashboard')} class="pb-2 text-ink-muted hover:text-ink">Overview</a>
-	<a href={resolve('/dashboard/services')} class="border-b-2 border-brand-600 pb-2 font-medium"
-		>Services</a
-	>
-	<a href={resolve('/dashboard/availability')} class="pb-2 text-ink-muted hover:text-ink"
-		>Availability</a
-	>
-</nav>
+<DashboardNav active="services" />
 
 <div class="flex items-center justify-between">
 	<h1 class="text-2xl font-semibold tracking-tight">Services</h1>

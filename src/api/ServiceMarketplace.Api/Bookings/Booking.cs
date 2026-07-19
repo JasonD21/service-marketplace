@@ -34,6 +34,9 @@ public class Booking
 
     public string Currency { get; set; } = "ZAR";
 
+    /// <summary>Optional note from the customer to the provider — the §3 stand-in for chat.</summary>
+    public string? CustomerNote { get; set; }
+
     public string? CancellationReason { get; set; }
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;

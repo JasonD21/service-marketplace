@@ -3,16 +3,20 @@ using System.Text;
 using System.Text.Json.Serialization;
 using System.Threading.RateLimiting;
 using FluentValidation;
+using Hangfire;
+using Hangfire.PostgreSql;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Resend;
 using ServiceMarketplace.Api.Availability;
+using ServiceMarketplace.Api.Bookings;
 using ServiceMarketplace.Api.Catalog;
 using ServiceMarketplace.Api.Identity;
 using ServiceMarketplace.Api.Infrastructure.Auth;
 using ServiceMarketplace.Api.Infrastructure.Email;
+using ServiceMarketplace.Api.Infrastructure.Jobs;
 using ServiceMarketplace.Api.Infrastructure.Paystack;
 using ServiceMarketplace.Api.Infrastructure.Persistence;
 using ServiceMarketplace.Api.Platform;
@@ -165,6 +169,21 @@ builder.Services.AddScoped<CatalogService>();
 builder.Services.AddScoped<AvailabilityService>();
 // Public discovery (browse/search, provider + service detail, availability).
 builder.Services.AddScoped<DiscoveryService>();
+// Bookings domain (state machine; money stubbed until Chunk 7).
+builder.Services.AddScoped<BookingService>();
+
+// ── Hangfire (Chunk 6, §6.5) ───────────────────────────────────────────────────
+// In-process on the single instance, storage on Neon (same DB, hangfire schema). Runs the
+// per-booking timers (request expiry, auto-complete at slot end — the Chunk 7 escrow release
+// attaches there) plus the periodic safety-net sweep. The GitHub Actions heartbeat keeps it warm.
+builder.Services.AddHangfire(cfg => cfg
+    .SetDataCompatibilityLevel(CompatibilityLevel.Version_180)
+    .UseSimpleAssemblyNameTypeSerializer()
+    .UseRecommendedSerializerSettings()
+    .UsePostgreSqlStorage(o =>
+        o.UseNpgsqlConnection(builder.Configuration.GetConnectionString("Default"))));
+builder.Services.AddHangfireServer();
+builder.Services.AddScoped<BookingJobs>();
 
 var app = builder.Build();
 
@@ -198,5 +217,17 @@ app.MapProviderEndpoints();
 app.MapCatalogEndpoints();
 app.MapAvailabilityEndpoints();
 app.MapDiscoveryEndpoints();
+app.MapBookingEndpoints();
+app.MapProviderBookingEndpoints();
+
+// §9 ops: the Hangfire dashboard, admin-only (JWT bearer — usable with a token, never anonymous).
+app.MapHangfireDashboard("/hangfire").RequireAuthorization("PlatformAdmin");
+
+// The §6.5 safety-net sweep — idempotent, every 10 minutes.
+using (var scope = app.Services.CreateScope())
+{
+    scope.ServiceProvider.GetRequiredService<IRecurringJobManager>()
+        .AddOrUpdate<BookingJobs>("booking-sweep", j => j.SweepAsync(), "*/10 * * * *");
+}
 
 app.Run();

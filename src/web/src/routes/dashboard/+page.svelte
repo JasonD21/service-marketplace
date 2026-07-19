@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
-	import { resolve } from '$app/paths';
+	import DashboardNav from '$lib/components/DashboardNav.svelte';
 
 	type PayoutAccount = {
 		bankName: string | null;
@@ -35,17 +35,9 @@
 	<p class="mt-1 text-sm text-ink-muted">Signed in as {data.email}</p>
 
 	{#if payoutReady}
-		<nav class="mt-4 flex gap-4 border-b border-line text-sm">
-			<a href={resolve('/dashboard')} class="border-b-2 border-brand-600 pb-2 font-medium"
-				>Overview</a
-			>
-			<a href={resolve('/dashboard/services')} class="pb-2 text-ink-muted hover:text-ink"
-				>Services</a
-			>
-			<a href={resolve('/dashboard/availability')} class="pb-2 text-ink-muted hover:text-ink"
-				>Availability</a
-			>
-		</nav>
+		<div class="mt-4">
+			<DashboardNav active="overview" />
+		</div>
 	{/if}
 
 	{#if !payoutReady || editingPayout}

@@ -21,6 +21,10 @@ public class PlatformSettings : IUpdatable
 
     public int CancellationWindowHours { get; set; } = 24;
 
+    /// <summary>How long a request-mode booking may sit unapproved before it expires (§6.4);
+    /// also capped by the slot's start time.</summary>
+    public int RequestApprovalWindowHours { get; set; } = 24;
+
     public int MinLeadTimeMinutes { get; set; } = 120;
 
     public int MaxHorizonDays { get; set; } = 60;

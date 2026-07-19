@@ -11,6 +11,7 @@ public class BookingConfiguration : IEntityTypeConfiguration<Booking>
     public void Configure(EntityTypeBuilder<Booking> b)
     {
         b.Property(x => x.Currency).HasMaxLength(3);
+        b.Property(x => x.CustomerNote).HasMaxLength(500);
 
         // Constraint-critical: tstzrange(start_utc, end_utc) in §6.3 requires timestamptz.
         b.Property(x => x.StartUtc).HasColumnType("timestamp with time zone");
